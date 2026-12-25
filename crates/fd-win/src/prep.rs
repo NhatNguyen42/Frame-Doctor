@@ -3,7 +3,7 @@
 //! Programs are asked to close, never killed, unless the player says so for one program. Every
 //! change is written down before the next one is made, so that it can be undone even after a crash.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -438,6 +438,11 @@ fn start_service(name: &str) -> Result<(), String> {
 
 // ----- one session -----
 
+/// File names of everything that runs, in lower case.
+fn names() -> HashSet<String> {
+    nt::processes(false).into_iter().map(|p| p.name.to_ascii_lowercase()).collect()
+}
+
 /// What was changed for the game, kept in a file until it is undone.
 pub struct Session {
     file: PathBuf,
@@ -462,8 +467,8 @@ impl Session {
         let ids: Vec<(u32, i64)> = c.slowed.iter().map(|s| (s.pid, s.created)).collect();
         let there = alive(&ids);
         c.slowed.retain(|s| there.contains(&(s.pid, s.created)));
-        let names: std::collections::HashSet<String> = nt::processes(false).into_iter().map(|p| p.name.to_ascii_lowercase()).collect();
-        c.closed.retain(|x| !names.contains(&x.exe.to_ascii_lowercase()));
+        let there = names();
+        c.closed.retain(|x| !there.contains(&x.exe.to_ascii_lowercase()));
         c.services.retain(|s| !service_runs(s));
         if c.plan.as_deref().and_then(power::from_text).is_some_and(|p| power::active().is_some_and(|a| power::to_text(&a) == power::to_text(&p))) {
             c.plan = None;
@@ -523,9 +528,11 @@ impl Session {
         self.save();
     }
 
+    /// Returns how many of its processes are slowed down now, with those that were already.
     pub fn slow(&mut self, r: &Running) -> usize {
+        let before = r.pids.iter().filter(|p| self.changes.slowed.iter().any(|s| (s.pid, s.created) == **p)).count();
         let s = slow(r);
-        let n = s.len();
+        let n = before + s.len();
         self.changes.slowed.extend(s);
         self.save();
         n
@@ -568,8 +575,14 @@ impl Session {
         }
         back_to_speed(&std::mem::take(&mut self.changes.slowed));
         self.save();
-        for c in std::mem::take(&mut self.changes.closed) {
-            if reopen_programs && let Err(e) = reopen(&c) {
+        let closed = std::mem::take(&mut self.changes.closed);
+        let there = if closed.is_empty() { Default::default() } else { names() };
+        for c in closed {
+            // The player may have opened it again already.
+            if reopen_programs
+                && !there.contains(&c.exe.to_ascii_lowercase())
+                && let Err(e) = reopen(&c)
+            {
                 problems.push(format!("{} did not start: {e}", nice_name(&c.exe)));
             }
         }
@@ -675,6 +688,32 @@ mod tests {
         assert!(again.changes.since > 1_700_000_000);
         assert!(again.undo(false).is_empty());
         assert!(Session::open(&dir).changes.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preparing_twice_changes_nothing_twice() {
+        let dir = std::env::temp_dir().join(format!("fd-twice-{}", std::process::id()));
+        let mut child = std::process::Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let created = nt::processes(false).into_iter().find(|p| p.pid == child.id()).unwrap().create_time;
+        let r = Running { exe: "PING.EXE".into(), pids: vec![(child.id(), created)], ..Default::default() };
+        let class = || {
+            let h = open(child.id(), PROCESS_QUERY_LIMITED_INFORMATION).unwrap();
+            // SAFETY: reads one number.
+            unsafe { GetPriorityClass(h.0) }
+        };
+        let normal = class();
+        let mut s = Session::open(&dir);
+        assert_eq!((s.slow(&r), s.slow(&r)), (1, 1));
+        assert_eq!(s.changes.slowed.len(), 1);
+        assert_eq!(class(), IDLE_PRIORITY_CLASS);
+        assert!(s.undo(true).is_empty());
+        assert_eq!(class(), normal);
+        // Something that runs again by now is not opened a second time: this path would fail.
+        s.closed(Reopen { exe: "ping.exe".into(), path: "C:\\nowhere\\ping.exe".into(), ..Default::default() });
+        assert!(s.undo(true).is_empty());
+        let _ = child.kill();
+        let _ = child.wait();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

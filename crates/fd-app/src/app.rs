@@ -174,7 +174,7 @@ impl App {
     pub fn open_file(&mut self, path: &std::path::Path) {
         let r = crate::store::read(path).and_then(|r| match r {
             r if r.format > fd_core::model::FORMAT => Err("it was made with a newer Frame Doctor".to_string()),
-            r if !r.makes_sense() => Err("the file is damaged".to_string()),
+            r if !r.makes_sense() => Err(crate::store::DAMAGED.to_string()),
             r => Ok(r),
         });
         let i = r.and_then(|rec| match self.lib.same(&rec) {

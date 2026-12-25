@@ -18,7 +18,7 @@ For Windows 10 and 11, written in Rust. One program file, nothing to install.
 The report names
 
 * **what sets the pace**: graphics card, one processor core, all cores, a frame limit, the screen
-  (V-Sync), or another program,
+  (VSync), or another program,
 * **what caused each stutter**: loading from the disk, the game's own work, the graphics card,
   shaders being built, too little RAM, another program, a driver, heat or power limits,
 * **what to do about it**, with the measured numbers behind every statement.

@@ -60,8 +60,11 @@ fn main() {
         centered: true,
         ..Default::default()
     };
-    let _ = eframe::run_native(NAME, options, Box::new(move |cc| Ok(Box::new(app::App::new(&cc.egui_ctx, admin)))));
+    let r = eframe::run_native(NAME, options, Box::new(move |cc| Ok(Box::new(app::App::new(&cc.egui_ctx, admin)))));
     engine::finish();
+    if let Err(e) = r {
+        desk::tell(NAME, &format!("The window could not be opened. The graphics driver may be missing or out of date.\n\nWindows says: {e}"));
+    }
 }
 
 /// Says what happened instead of vanishing, and leaves nothing running behind.

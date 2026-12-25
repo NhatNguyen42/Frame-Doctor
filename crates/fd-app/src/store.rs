@@ -136,13 +136,15 @@ pub fn read(path: &Path) -> Result<Recording, String> {
     let mut text = Vec::new();
     let b = if b.starts_with(&[0x1f, 0x8b]) {
         // An hour at 500 FPS is about 100 MB. A file that wants far more is not one of ours.
-        flate2::read::GzDecoder::new(&b[..]).take(1 << 30).read_to_end(&mut text).map_err(|e| e.to_string())?;
+        flate2::read::GzDecoder::new(&b[..]).take(1 << 30).read_to_end(&mut text).map_err(|_| DAMAGED.to_string())?;
         &text
     } else {
         &b
     };
-    serde_json::from_slice(b).map_err(|e| e.to_string())
+    serde_json::from_slice(b).map_err(|_| DAMAGED.to_string())
 }
+
+pub const DAMAGED: &str = "the file is damaged, or it is not from Frame Doctor";
 
 impl Library {
     pub fn open(folder: PathBuf) -> Library {
@@ -224,6 +226,7 @@ impl Library {
 }
 
 /// Saves an image as a PNG file.
+#[cfg(debug_assertions)]
 pub fn save_png(path: &Path, img: &egui::ColorImage) -> Result<(), String> {
     let mut out = Vec::new();
     let mut e = png::Encoder::new(&mut out, img.width() as u32, img.height() as u32);
