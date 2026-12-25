@@ -413,9 +413,12 @@ pub fn stutters(r: &Recording, play: impl Fn(f64) -> bool) -> Vec<Stutter> {
     let mut out: Vec<Stutter> = Vec::new();
     let mut last_end = f64::MIN;
     let hz = screen_hz(r);
+    let behind = |t: f64| r.timeline.get(r.timeline.partition_point(|s| s.t < t)).or(r.timeline.last()).is_some_and(|s| !s.focused);
     for (i, sp) in r.spikes.iter().enumerate() {
-        // A screen can only show pictures at its own beat. Missing a single one is no hitch.
-        if !play(sp.t) || (sp.screen && hz > 0.0 && sp.ms - sp.normal_ms < 1300.0 / hz) {
+        // A screen can only show pictures at its own beat. Missing a single one is no hitch. And
+        // while the game is not in front, its window may be covered: Windows shows no pictures then.
+        let missed_one = hz > 0.0 && sp.ms - sp.normal_ms < 1300.0 / hz;
+        if !play(sp.t) || (sp.screen && (missed_one || behind(sp.t))) {
             continue;
         }
         let start = sp.t - sp.ms as f64 / 1000.0;
@@ -568,6 +571,11 @@ pub(crate) mod tests {
         s.screen = true;
         assert_eq!(top(&s, &r).0, Cause::Screen);
         r.spikes = vec![s.clone()];
+        assert_eq!(stutters(&r, |_| true).len(), 1);
+        // Another window lies on top of the game.
+        r.timeline = vec![Second { t: 2.0, focused: false, ..Default::default() }];
+        assert!(stutters(&r, |_| true).is_empty());
+        r.timeline[0].focused = true;
         assert_eq!(stutters(&r, |_| true).len(), 1);
         // One missed refresh of a slow screen is no hitch.
         r.spikes[0].ms = r.spikes[0].normal_ms + 16.7;
