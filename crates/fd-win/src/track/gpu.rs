@@ -21,6 +21,7 @@ pub struct GpuSlice {
     pub start: i64,
     pub end: i64,
     pub pid: u32,
+    pub adapter: u8,
     pub engine: Engine,
 }
 
@@ -37,6 +38,8 @@ struct Busy {
 struct Proc {
     render: Busy,
     side: Busy,
+    /// All render work since the start, to tell which card a program really uses.
+    total: i64,
 }
 
 impl Proc {
@@ -65,6 +68,7 @@ struct Context {
 
 #[derive(Default)]
 struct Node {
+    adapter: u8,
     engine: Engine,
     queue: VecDeque<Packet>,
 }
@@ -79,11 +83,12 @@ pub struct FrameGpu {
 
 #[derive(Default)]
 pub struct GpuTracker {
+    adapters: Vec<u64>,
     devices: FastMap<u64, u64>,
     nodes: FastMap<(u64, u32), usize>,
     contexts: FastMap<u64, Context>,
     store: Vec<Node>,
-    procs: FastMap<u32, Proc>,
+    procs: FastMap<(u32, u8), Proc>,
     /// Finished stretches of work, oldest first.
     pub slices: VecDeque<GpuSlice>,
     /// How far back `slices` reaches, in clock ticks. 0 keeps nothing.
@@ -92,9 +97,13 @@ pub struct GpuTracker {
 
 impl GpuTracker {
     fn node(&mut self, adapter: u64, ordinal: u32) -> usize {
+        let index = self.adapters.iter().position(|a| *a == adapter).unwrap_or_else(|| {
+            self.adapters.push(adapter);
+            self.adapters.len() - 1
+        });
         let store = &mut self.store;
         *self.nodes.entry((adapter, ordinal)).or_insert_with(|| {
-            store.push(Node::default());
+            store.push(Node { adapter: index.min(255) as u8, ..Default::default() });
             store.len() - 1
         })
     }
@@ -132,7 +141,7 @@ impl GpuTracker {
         parent.is_parent = true;
         let (pid, node) = (parent.pid, parent.node);
         // Every hardware queue runs on its own, so it gets a queue of its own here too.
-        self.store.push(Node { engine: self.store[node].engine, queue: VecDeque::new() });
+        self.store.push(Node { adapter: self.store[node].adapter, engine: self.store[node].engine, queue: VecDeque::new() });
         self.contexts.insert(queue, Context { pid, node: self.store.len() - 1, parent: ctx, is_parent: false, hw_queue: true });
     }
 
@@ -165,25 +174,25 @@ impl GpuTracker {
         let node = &mut self.store[at];
         // A queue this long means we lost the matching "done" events; start over.
         if node.queue.len() > 4096 {
-            let engine = node.engine;
+            let (adapter, engine) = (node.adapter, node.engine);
             let front = node.queue.front().and_then(|p| p.pid);
             node.queue.clear();
             if let Some(p) = front {
-                self.stop(p, engine, t);
+                self.stop(p, adapter, engine, t);
             }
         }
         let node = &mut self.store[at];
-        let engine = node.engine;
+        let (adapter, engine) = (node.adapter, node.engine);
         node.queue.push_back(Packet { pid: (!wait).then_some(pid), seq, done: false });
         if !wait && node.queue.len() == 1 {
-            self.start(pid, engine, t);
+            self.start(pid, adapter, engine, t);
         }
     }
 
     fn complete(&mut self, ctx: u64, seq: u32, t: i64) {
         let Some(at_node) = self.contexts.get(&ctx).filter(|c| c.pid.is_some()).map(|c| c.node) else { return };
         let node = &mut self.store[at_node];
-        let engine = node.engine;
+        let (adapter, engine) = (node.adapter, node.engine);
         let Some(front) = node.queue.front() else { return };
         let running = front.pid;
         if seq < front.seq {
@@ -202,13 +211,13 @@ impl GpuTracker {
             node.queue[0].pid = running;
         }
         if let Some(pid) = node.queue[0].pid {
-            self.stop(pid, engine, t);
+            self.stop(pid, adapter, engine, t);
         }
         let node = &mut self.store[at_node];
         node.queue.pop_front();
         while let Some(n) = node.queue.front() {
             if let Some(pid) = n.pid {
-                self.start(pid, engine, t);
+                self.start(pid, adapter, engine, t);
                 break;
             }
             if !n.done {
@@ -218,8 +227,8 @@ impl GpuTracker {
         }
     }
 
-    fn start(&mut self, pid: u32, engine: Engine, t: i64) {
-        let b = self.procs.entry(pid).or_default().get(engine);
+    fn start(&mut self, pid: u32, adapter: u8, engine: Engine, t: i64) {
+        let b = self.procs.entry((pid, adapter)).or_default().get(engine);
         b.running += 1;
         if b.running == 1 {
             b.since = t;
@@ -229,8 +238,9 @@ impl GpuTracker {
         }
     }
 
-    fn stop(&mut self, pid: u32, engine: Engine, t: i64) {
-        let b = self.procs.entry(pid).or_default().get(engine);
+    fn stop(&mut self, pid: u32, adapter: u8, engine: Engine, t: i64) {
+        let p = self.procs.entry((pid, adapter)).or_default();
+        let b = p.get(engine);
         if b.running == 0 {
             return;
         }
@@ -240,7 +250,10 @@ impl GpuTracker {
             b.last = t;
             b.acc += t - start;
             b.since = 0;
-            self.push(GpuSlice { start, end: t, pid, engine });
+            if engine == Engine::Render {
+                p.total += t - start;
+            }
+            self.push(GpuSlice { start, end: t, pid, adapter, engine });
         }
     }
 
@@ -253,38 +266,55 @@ impl GpuTracker {
 
     /// Closes the books on one frame of `pid`. Work still running is split at `t`.
     pub fn frame_done(&mut self, pid: u32, t: i64) -> FrameGpu {
-        let mut out = FrameGpu::default();
-        let Some(p) = self.procs.get_mut(&pid) else { return out };
-        let mut cut = None;
-        let b = &mut p.render;
-        if b.first != 0 {
-            out = FrameGpu { start: b.first, ready: b.last, busy: b.acc };
-            b.first = 0;
-            b.last = 0;
-            b.acc = 0;
-        }
-        if b.running > 0 {
-            out.ready = t;
-            if t > b.since {
-                out.busy += t - b.since;
-                cut = Some(GpuSlice { start: b.since, end: t, pid, engine: Engine::Render });
-                b.first = t;
-                b.since = t;
+        let mut best = FrameGpu::default();
+        for adapter in 0..self.adapters.len() as u8 {
+            let Some(p) = self.procs.get_mut(&(pid, adapter)) else { continue };
+            let mut out = FrameGpu::default();
+            let mut cut = None;
+            let b = &mut p.render;
+            if b.first != 0 {
+                out = FrameGpu { start: b.first, ready: b.last, busy: b.acc };
+                b.first = 0;
+                b.last = 0;
+                b.acc = 0;
+            }
+            if b.running > 0 {
+                out.ready = t;
+                if t > b.since {
+                    out.busy += t - b.since;
+                    p.total += t - b.since;
+                    cut = Some(GpuSlice { start: b.since, end: t, pid, adapter, engine: Engine::Render });
+                    b.first = t;
+                    b.since = t;
+                }
+            }
+            if let Some(c) = cut {
+                self.push(c);
+            }
+            // A second card may only copy the finished picture to the screen. The busier one counts.
+            if out.busy > best.busy || best.ready == 0 {
+                best = out;
             }
         }
-        if let Some(c) = cut {
-            self.push(c);
-        }
-        out
+        best
+    }
+
+    /// The card that does most of a program's rendering, as an index into our own list.
+    pub fn main_adapter(&self, pid: u32) -> Option<u8> {
+        (0..self.adapters.len() as u8)
+            .filter_map(|a| self.procs.get(&(pid, a)).map(|p| (p.total, a)))
+            .filter(|x| x.0 > 0)
+            .max()
+            .map(|x| x.1)
     }
 
     /// Work of every program in the window, including what is still running at `hi`.
     pub fn window(&self, lo: i64, hi: i64) -> impl Iterator<Item = GpuSlice> + '_ {
-        let open = self.procs.iter().flat_map(move |(&pid, p)| {
+        let open = self.procs.iter().flat_map(move |(&(pid, adapter), p)| {
             [(p.render, Engine::Render), (p.side, Engine::Side)]
                 .into_iter()
                 .filter(move |(b, _)| b.running > 0 && b.since < hi)
-                .map(move |(b, engine)| GpuSlice { start: b.since, end: hi, pid, engine })
+                .map(move |(b, engine)| GpuSlice { start: b.since, end: hi, pid, adapter, engine })
         });
         // Slices are pushed in order of their end, so everything older than `lo` is at the front.
         self.slices.iter().rev().take_while(move |s| s.end > lo).filter(move |s| s.start < hi).copied().chain(open)
@@ -360,6 +390,21 @@ mod tests {
         g.dma_done(10, 1, 200);
         assert_eq!(g.frame_done(7, 210).busy, 40);
         assert_eq!(g.window(0, 1000).map(|s| s.end - s.start).sum::<i64>(), 100);
+    }
+
+    #[test]
+    fn two_cards_are_kept_apart() {
+        let mut g = tracker();
+        g.device(2, 200);
+        g.engine_type(200, 0, 1);
+        g.context(20, 2, 0, 7);
+        g.dma_start(20, 1, 100); // the second card copies the picture for 10
+        g.dma_done(20, 1, 110);
+        g.dma_start(10, 1, 100); // the first card renders for 70
+        g.dma_done(10, 1, 170);
+        assert_eq!(g.frame_done(7, 200).busy, 70);
+        assert_eq!(g.main_adapter(7), Some(0));
+        assert_eq!(g.main_adapter(9), None);
     }
 
     #[test]

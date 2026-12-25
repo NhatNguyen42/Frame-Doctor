@@ -1,10 +1,14 @@
 //! Developer tool: runs the measuring parts without the window.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use fd_win::etw::providers;
 use fd_win::etw::schema::Ev;
 use fd_win::etw::session::*;
+use fd_win::track::{Live, Tracker};
+use fd_win::{nt, util};
 
 #[derive(Default)]
 struct Count(BTreeMap<(u32, u16, u8, u8), (u64, u64, usize)>, BTreeMap<(u32, u16, u8, u8), String>);
@@ -45,6 +49,48 @@ fn main() {
             for ((p, id, op, v), (n, b, m)) in &c.0 {
                 println!("{p:08x} id={id} op={op} v={v}: {n} events, avg {} bytes, max {m}", b / n);
                 println!("      {}", c.1[&(*p, *id, *op, *v)]);
+            }
+        }
+        Some("fps") => {
+            let secs: u64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(5);
+            let live = Arc::new(Mutex::new(Live::default()));
+            let tr = Trace::start(&providers::light("FrameDoctorDev"), Tracker::light(live.clone())).expect("start");
+            for _ in 0..secs {
+                std::thread::sleep(Duration::from_secs(1));
+                let l = live.lock().unwrap();
+                println!("behind by {:.2} s", (util::qpc_now() - l.now) as f64 / util::qpc_freq() as f64);
+                for p in &l.programs {
+                    println!("  {:>6} {:<30} {:7.1} fps  {:?} {:?}", p.pid, nt::image_path(p.pid).unwrap_or_default().rsplit('\\').next().unwrap(), p.fps, p.mode, p.runtime);
+                }
+            }
+            println!("lost {}", tr.lost());
+        }
+        Some("record") => {
+            let pid: u32 = args.get(1).and_then(|s| s.parse().ok()).expect("process id");
+            let secs: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(5);
+            let live = Arc::new(Mutex::new(Live::default()));
+            let t0 = util::qpc_now();
+            let tr = Trace::start(&providers::full("FrameDoctorDev"), Tracker::record(live.clone(), pid, t0)).expect("start");
+            std::thread::sleep(Duration::from_secs(secs));
+            let (lost, events) = (tr.lost(), tr.events());
+            let t1 = std::time::Instant::now();
+            let raw = tr.stop().expect("stop").finish();
+            println!("{events} events, lost {lost}, finished in {:?}", t1.elapsed());
+            println!("api {}, {} frames, {} seconds, {} spikes, {} normal samples, size {:?}", raw.api, raw.frames.len(), raw.seconds.len(), raw.spikes.len(), raw.normal.len(), raw.size);
+            if let Some(path) = args.get(3) {
+                let mut s = String::from("qpc,ms,present,gpu,shown,latency,mode,sync,tearing,dropped\n");
+                for f in &raw.frames {
+                    let q = raw.t0 + (f.t * util::qpc_freq() as f64).round() as i64;
+                    s += &format!("{q},{},{},{},{},{},{:?},{},{},{}\n", f.ms, f.present_ms, f.gpu_ms, f.shown_ms, f.latency_ms, f.mode, f.sync, f.tearing, f.dropped);
+                }
+                std::fs::write(path, s).unwrap();
+            }
+            for (_, b) in &raw.seconds {
+                println!("len {:.0} gpu {:.0} (+{:.0}) cpu {:.0} top {:.0} game {:.0} others {:.0} starved {:.1} paging {:.1} disk {:.1}/{:.1} shader {:.1} drv {:.1} idle {:.0}", b.len_ms, b.gpu_ms, b.gpu_other_ms, b.cpu_ms, b.top_thread_ms, b.game_cpu_ms, b.other_cpu_ms, b.starved_ms, b.paging_ms, b.disk_wait_ms, b.disk_ms, b.shader_ms, b.driver_ms, b.idle_ms);
+            }
+            println!("{}", serde_json::to_string_pretty(&raw.total).unwrap());
+            for s in raw.spikes.iter().take(5) {
+                println!("{}", serde_json::to_string(s).unwrap());
             }
         }
         _ => println!("usage: fdcli count [seconds] [light|full|nokernel]"),

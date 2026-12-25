@@ -93,6 +93,13 @@ impl<'a> Ev<'a> {
         String::from_utf16_lossy(&v)
     }
 
+    /// A NUL-terminated single-byte string that starts at `off`.
+    pub fn ascii_at(&self, off: usize) -> String {
+        let Some(b) = self.data.get(off..) else { return String::new() };
+        let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+        String::from_utf8_lossy(&b[..n]).into_owned()
+    }
+
     /// Reads a field as an unsigned number, whatever its width.
     #[inline]
     pub fn num(&self, f: Field) -> u64 {

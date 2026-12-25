@@ -127,6 +127,8 @@ pub enum WaitKind {
     PageIn,
     /// Waiting inside Windows or a driver, typically for a device.
     Kernel,
+    /// Another program or Windows itself froze the thread.
+    Suspended,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -218,7 +220,93 @@ pub struct Breakdown {
     pub files: Vec<FileUse>,
 }
 
+fn merge_shares(into: &mut Vec<Share>, from: &[Share]) {
+    for f in from {
+        match into.iter_mut().find(|s| s.name == f.name) {
+            Some(s) => s.ms += f.ms,
+            None => into.push(f.clone()),
+        }
+    }
+    into.sort_by(|a, b| b.ms.total_cmp(&a.ms));
+}
+
 impl Breakdown {
+    /// Adds another stretch to this one, so that many seconds become one total.
+    pub fn add(&mut self, o: &Breakdown) {
+        self.len_ms += o.len_ms;
+        self.gpu_ms += o.gpu_ms;
+        self.gpu_other_ms += o.gpu_other_ms;
+        self.cpu_ms += o.cpu_ms;
+        self.top_thread_ms += o.top_thread_ms;
+        self.game_cpu_ms += o.game_cpu_ms;
+        self.other_cpu_ms += o.other_cpu_ms;
+        self.starved_ms += o.starved_ms;
+        self.paging_ms += o.paging_ms;
+        self.disk_wait_ms += o.disk_wait_ms;
+        self.disk_ms += o.disk_ms;
+        self.shader_ms += o.shader_ms;
+        self.shader_misses += o.shader_misses;
+        self.driver_ms += o.driver_ms;
+        self.idle_ms += o.idle_ms;
+        self.page_reads += o.page_reads;
+        self.disk_mb += o.disk_mb;
+        self.other_disk_mb += o.other_disk_mb;
+        self.disk_max_ms = self.disk_max_ms.max(o.disk_max_ms);
+        for t in &o.threads {
+            match self.threads.iter_mut().find(|x| x.tid == t.tid) {
+                Some(x) => {
+                    x.run_ms += t.run_ms;
+                    x.ready_ms += t.ready_ms;
+                    if t.longest_wait_ms > x.longest_wait_ms {
+                        x.longest_wait_ms = t.longest_wait_ms;
+                        x.wait = t.wait;
+                        x.woken_by = t.woken_by.clone();
+                    }
+                    if x.name.is_empty() {
+                        x.name = t.name.clone();
+                    }
+                }
+                None => self.threads.push(t.clone()),
+            }
+        }
+        self.threads.sort_by(|a, b| b.run_ms.total_cmp(&a.run_ms));
+        merge_shares(&mut self.modules, &o.modules);
+        merge_shares(&mut self.others, &o.others);
+        merge_shares(&mut self.gpu_others, &o.gpu_others);
+        for d in &o.drivers {
+            match self.drivers.iter_mut().find(|x| x.name == d.name) {
+                Some(x) => {
+                    x.total_ms += d.total_ms;
+                    x.max_ms = x.max_ms.max(d.max_ms);
+                    x.count += d.count;
+                }
+                None => self.drivers.push(d.clone()),
+            }
+        }
+        self.drivers.sort_by(|a, b| b.total_ms.total_cmp(&a.total_ms));
+        for f in &o.files {
+            match self.files.iter_mut().find(|x| x.path == f.path) {
+                Some(x) => {
+                    x.mb += f.mb;
+                    x.count += f.count;
+                    x.max_ms = x.max_ms.max(f.max_ms);
+                }
+                None => self.files.push(f.clone()),
+            }
+        }
+        self.files.sort_by(|a, b| b.max_ms.total_cmp(&a.max_ms));
+    }
+
+    /// Keeps only the first entries of each list, to keep saved recordings small.
+    pub fn shorten(&mut self, n: usize) {
+        self.threads.truncate(n);
+        self.modules.truncate(n);
+        self.others.truncate(n);
+        self.gpu_others.truncate(n);
+        self.drivers.truncate(n);
+        self.files.truncate(n);
+    }
+
     /// Share of the stretch, 0 to 1.
     pub fn frac(&self, ms: f32) -> f32 {
         if self.len_ms <= 0.0 { 0.0 } else { (ms / self.len_ms).clamp(0.0, 1.0) }

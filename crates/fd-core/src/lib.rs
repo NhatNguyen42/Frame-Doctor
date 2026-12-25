@@ -3,3 +3,4 @@
 
 pub mod intervals;
 pub mod model;
+pub mod pace;
