@@ -56,6 +56,13 @@ pub fn icon(s: &str, size: f32, color: Color32) -> RichText {
     RichText::new(s).font(FontId::new(size, icons())).color(color)
 }
 
+/// A sign in front of a line of text, in the middle of that line.
+pub fn lead(ui: &mut Ui, sign: &str, size: f32, color: Color32) -> Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(size + 4.0, 20.0), Sense::hover());
+    ui.painter().text(r.center() + vec2(0.0, 0.5), Align2::CENTER_CENTER, sign, FontId::new(size, icons()), color);
+    resp
+}
+
 /// A page that scrolls, with its content in a column of comfortable width.
 pub fn page(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
     ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
@@ -307,8 +314,7 @@ pub fn tile(ui: &mut Ui, label: &str, value: &str, unit: &str, under: &str, tip:
 }
 
 /// Cards of the same width next to each other.
-pub fn columns(ui: &mut Ui, n: usize, mut add: impl FnMut(&mut Ui, usize)) {
-    let gap = 12.0;
+pub fn columns(ui: &mut Ui, n: usize, gap: f32, mut add: impl FnMut(&mut Ui, usize)) {
     let w = (ui.available_width() - gap * (n as f32 - 1.0)) / n as f32;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
@@ -381,6 +387,9 @@ pub fn clock(s: f64) -> String {
 }
 
 pub fn ms(x: f32) -> String {
+    if x < 0.05 {
+        return "0 ms".into();
+    }
     if x < 10.0 { format!("{x:.1} ms") } else if x < 1000.0 { format!("{x:.0} ms") } else { format!("{:.1} s", x / 1000.0) }
 }
 

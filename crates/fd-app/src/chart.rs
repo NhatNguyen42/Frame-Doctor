@@ -210,7 +210,9 @@ pub fn frames(ui: &mut Ui, v: &mut View, r: &Recording, rep: &Report, picked: &m
             j += 1;
         }
         let a = v.x(plot, from).max(strip.left());
-        let b = v.x(plot, ms_[j].t).min(strip.right());
+        // The last one also stands for the rest of a second behind it.
+        let end = if j + 1 == ms_.len() { v.end.max(ms_[j].t) } else { ms_[j].t };
+        let b = v.x(plot, end).min(strip.right());
         // A small gap keeps neighbours apart for eyes that do not see the colours.
         let gap = if b < strip.right() - 0.5 && b - a > 4.0 { 2.0 } else { 0.0 };
         p.rect_filled(Rect::from_x_y_ranges(a..=b - gap, strip.y_range()), 1, look.2);

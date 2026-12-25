@@ -182,6 +182,12 @@ fn ask_delete(app: &mut App, ui: &mut Ui) {
     }
 }
 
+pub fn compare_files(app: &mut App, files: Vec<String>) {
+    app.history.picked = files.into_iter().collect();
+    app.page = Page::History;
+    start_compare(app);
+}
+
 pub fn start_compare(app: &mut App) {
     let mut v: Vec<(Item, Recording, Report)> = Vec::new();
     let list: Vec<Item> = app.lib.items.iter().filter(|i| app.history.picked.contains(&i.file)).cloned().collect();
@@ -233,6 +239,7 @@ fn compare(ui: &mut Ui, p: &mut Pair) -> bool {
             ui.label("");
             for (i, name) in [(&a.0, "Before"), (&b.0, "After")] {
                 ui.vertical(|ui| {
+                    ui.set_min_width(130.0);
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.label(strong(name, 14.0));
                     let (day, time) = local_time(i.started);
@@ -264,7 +271,7 @@ fn compare(ui: &mut Ui, p: &mut Pair) -> bool {
                 let change = if x > 0.0 { (y / x - 1.0) * 100.0 } else { 0.0 };
                 let (text, color) = if x <= 0.0 && y > 0.0 {
                     ("new".to_string(), t.bad_text)
-                } else if change.abs() < 2.0 {
+                } else if change.abs() < 2.0 || (y - x).abs() < 0.3 {
                     ("the same".into(), t.ink3)
                 } else {
                     let good = (change > 0.0) == more;

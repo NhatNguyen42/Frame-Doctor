@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fd_core::prep::*;
-use fd_core::programs::{Closing, Kind, anti_cheat, nice_name, program};
+use fd_core::programs::{Closing, Kind, anti_cheat, learn, nice_name, program};
 use fd_core::report::Setting;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::*;
@@ -21,7 +21,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::nt::{self, MemoryCommand, ProcessInfo};
 use crate::util::{from_wide, is_elevated, last_error, wide, win_error};
-use crate::{facts, gpus, pdh, power, windows};
+use crate::{facts, gpus, names, pdh, power, windows};
 
 pub fn windows_dir() -> String {
     let mut b = [0u16; 260];
@@ -50,6 +50,8 @@ fn open(pid: u32, rights: u32) -> Option<Handle> {
 /// above all the game.
 pub fn running(skip: &[u32], time: Duration) -> Vec<Running> {
     let me = std::process::id();
+    // A second copy of this app is never something to close.
+    let own = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string())).unwrap_or_default();
     let query = pdh::Query::new();
     let vram = query.as_ref().and_then(|q| q.add(r"\GPU Process Memory(*)\Dedicated Usage"));
     let (a, t) = (nt::processes(false), Instant::now());
@@ -89,7 +91,7 @@ pub fn running(skip: &[u32], time: Duration) -> Vec<Running> {
                 None => break,
             }
         }
-        if owner.session != session || owner.pid == me || skip.contains(&owner.pid) {
+        if owner.session != session || owner.pid == me || owner.name.eq_ignore_ascii_case(&own) || skip.contains(&owner.pid) {
             continue;
         }
         let key = if program(&owner.name).is_some() { nice_name(&owner.name) } else { nt::image_path(owner.pid).unwrap_or_else(|| owner.name.clone()).to_lowercase() };
@@ -114,6 +116,9 @@ pub fn running(skip: &[u32], time: Duration) -> Vec<Running> {
                 .unwrap();
             g.r.exe = root.name.clone();
             g.r.path = nt::image_path(root.pid).unwrap_or_default();
+            if let Some(n) = names::of_file(&g.r.path) {
+                learn(&g.r.exe, &n);
+            }
             // The first one is the one to start again later.
             let first = root.pid;
             g.r.pids.sort_by_key(|p| (p.0 != first, p.1));

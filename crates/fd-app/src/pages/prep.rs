@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use egui::{Ui, vec2};
+use egui::Ui;
 use fd_core::prep::{Choice, Running};
 use fd_core::programs::nice_name;
 use fd_win::prep as win;
@@ -307,17 +307,15 @@ fn line(app: &mut App, ui: &mut Ui, r: &Running) {
             });
         },
         |ui| {
-            ui.scope_builder(egui::UiBuilder::new().id_salt(&k).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-                if parts::choice(ui, &mut c, &[(Choice::Keep, "Keep"), (Choice::Slow, "Slow down"), (Choice::Close, "Close")]) {
-                    app.prep.wish.insert(k.clone(), c);
-                    // Only what differs from the advice has to be remembered.
-                    if c == advice {
-                        app.set.choices.remove(&k);
-                    } else {
-                        app.set.choices.insert(k.clone(), c);
-                    }
+            if parts::choice(ui, &mut c, &[(Choice::Keep, "Keep"), (Choice::Slow, "Slow down"), (Choice::Close, "Close")]) {
+                app.prep.wish.insert(k.clone(), c);
+                // Only what differs from the advice has to be remembered.
+                if c == advice {
+                    app.set.choices.remove(&k);
+                } else {
+                    app.set.choices.insert(k.clone(), c);
                 }
-            });
+            }
         },
     );
 }
@@ -363,5 +361,4 @@ fn sure(app: &mut App, ui: &mut Ui) {
     if m.should_close() {
         app.prep.sure = None;
     }
-    let _ = vec2(0.0, 0.0);
 }

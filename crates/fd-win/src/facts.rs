@@ -11,7 +11,7 @@ use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 
 use crate::reg::{self, Root};
 use crate::util::qpc_freq;
-use crate::{disks, eventlog, gpus, nt, power};
+use crate::{names, disks, eventlog, gpus, nt, power};
 
 const GAME_BAR: &str = r"Software\Microsoft\GameBar";
 const GAME_DVR: &str = r"Software\Microsoft\Windows\CurrentVersion\GameDVR";
@@ -119,6 +119,8 @@ pub fn busy_programs(time: Duration) -> (Vec<Busy>, f32) {
         }
     }
     out.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
+    // The ones that may be mentioned.
+    names::look_up(out.iter().take(12).map(|b| b.exe.as_str()));
     (out, load.min(100.0))
 }
 

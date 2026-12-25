@@ -1,5 +1,8 @@
 //! Plain names for programs, files loaded into games, and drivers.
 
+use std::collections::BTreeMap;
+use std::sync::RwLock;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -231,10 +234,29 @@ pub fn looks_like_a_game(exe: &str, path: &str, windows_dir: &str) -> i32 {
     n
 }
 
-/// A name for people: "Google Chrome" for `chrome.exe`, otherwise the file name without its ending.
+/// What unknown program files call themselves, as "Samsung Magician" for `samsungmagician.exe`.
+static LEARNED: RwLock<BTreeMap<String, String>> = RwLock::new(BTreeMap::new());
+
+/// Remembers the name a program file carries. Known programs and empty phrases are left out.
+/// Returns whether the name is of use.
+pub fn learn(exe: &str, name: &str) -> bool {
+    let n = name.trim().trim_end_matches(".exe").trim_matches(['®', '™', ' ']);
+    let empty = ["electron", "application", "bootstrappackagedgame", "launcher", "setup", "app", "client", "game", "windows"];
+    if !(2..=40).contains(&n.chars().count()) || empty.contains(&n.to_lowercase().as_str()) || program(exe).is_some() {
+        return false;
+    }
+    LEARNED.write().unwrap().insert(exe.to_ascii_lowercase(), n.to_string());
+    true
+}
+
+/// A name for people: "Google Chrome" for `chrome.exe`, then what the file calls itself, otherwise
+/// the file name without its ending.
 pub fn nice_name(exe: &str) -> String {
     if let Some(k) = program(exe) {
         return k.name.to_string();
+    }
+    if let Some(n) = LEARNED.read().unwrap().get(&exe.to_ascii_lowercase()) {
+        return n.clone();
     }
     let cut = exe.len().saturating_sub(4);
     if exe.is_char_boundary(cut) && exe[cut..].eq_ignore_ascii_case(".exe") { exe[..cut].to_string() } else { exe.to_string() }

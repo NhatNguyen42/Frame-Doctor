@@ -7,6 +7,7 @@ pub mod etw;
 pub mod eventlog;
 pub mod facts;
 pub mod gpus;
+pub mod names;
 pub mod nt;
 pub mod nvml;
 pub mod pdh;

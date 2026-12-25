@@ -241,7 +241,7 @@ mod tests {
     fn rec(started: i64) -> Recording {
         let mut r = Recording { started, seconds: 3.0, ..Default::default() };
         r.game.exe = "My Game.exe".into();
-        r.frames = (0..300).map(|i| fd_core::model::Frame { t: i as f64 * 0.01, ms: 10.0, ..Default::default() }).collect();
+        r.frames = (0..300).map(|i| fd_core::model::Frame { t: i as f64 * 0.25, ms: 10.0, ..Default::default() }).collect();
         r
     }
 

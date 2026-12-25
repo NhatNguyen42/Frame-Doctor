@@ -12,6 +12,7 @@ use fd_win::util::local_time;
 use crate::app::{App, Page};
 use crate::chart::{self, Line, View};
 use crate::export;
+use crate::pages::history;
 use crate::parts::{self, Kind, badge, body, button, button_sized, card, card_with, clock, columns, icon, ms, page, section, severity_look, sign, small, strong, txt};
 use crate::store::Item;
 use crate::theme::t;
@@ -70,6 +71,7 @@ enum Wish {
     Do(Action),
     Save(export::What),
     Note(String),
+    Compare,
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -84,6 +86,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     match wish {
         Some(Wish::Back) => app.page = app.from,
         Some(Wish::Do(a)) => app.act(&a),
+        Some(Wish::Compare) => {
+            let o = app.open.as_ref().unwrap();
+            let files: Vec<String> = o.before.iter().map(|b| b.file.clone()).chain([o.item.file.clone()]).collect();
+            history::compare_files(app, files);
+        }
         Some(Wish::Note(n)) => {
             let o = app.open.as_mut().unwrap();
             o.item.note = n.clone();
@@ -116,7 +123,8 @@ fn draw(o: &mut Open, ui: &mut Ui) -> Option<Wish> {
             ui.label(strong(o.rec.game.name(), 24.0));
         },
         |ui| {
-            ui.menu_button(txt("Save or share", 14.0, t.ink), |ui| {
+            let b = button_sized(ui, Kind::Normal, sign::SAVE, "Save or share", 32.0, 13.5);
+            egui::Popup::menu(&b).show(|ui| {
                 ui.set_min_width(250.0);
                 for (w, text, tip) in [
                     (export::What::Page, "Report as a web page", "One file that opens in every browser. Good for asking others for help."),
@@ -129,6 +137,11 @@ fn draw(o: &mut Open, ui: &mut Ui) -> Option<Wish> {
                     }
                 }
             });
+            if let Some(b) = &o.before
+                && button_sized(ui, Kind::Quiet, "", "Compare with the last one", 32.0, 13.5).on_hover_text(before_text(b)).clicked()
+            {
+                wish = Some(Wish::Compare);
+            }
         },
     );
     if back {
@@ -198,6 +211,11 @@ fn draw(o: &mut Open, ui: &mut Ui) -> Option<Wish> {
     wish
 }
 
+fn before_text(b: &Item) -> String {
+    let (day, time) = local_time(b.started);
+    format!("{day}, {time}: {:.0} FPS, {} stutters", b.fps, b.stutters)
+}
+
 fn facts_line(r: &Recording, day: &str, time: &str) -> String {
     let mut v = vec![format!("{day}, {time}"), format!("{} long", clock(r.seconds))];
     if r.game.width > 0 {
@@ -237,7 +255,7 @@ fn headline(o: &mut Open, ui: &mut Ui) -> Option<Wish> {
                 {
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(icon(sign::TIP, 16.0, t.link));
+                        parts::lead(ui, sign::TIP, 16.0, t.link);
                         ui.label(txt(format!("First thing to try: {}", x.text), 14.0, t.ink));
                     });
                     if let Some(a) = &x.action {
@@ -250,7 +268,7 @@ fn headline(o: &mut Open, ui: &mut Ui) -> Option<Wish> {
                 for n in &o.rep.notes {
                     ui.add_space(4.0);
                     ui.horizontal_top(|ui| {
-                        ui.label(icon(sign::INFO, 13.0, t.ink3));
+                        parts::lead(ui, sign::INFO, 13.0, t.ink3);
                         ui.add(egui::Label::new(small(n)).wrap());
                     });
                 }
@@ -279,7 +297,7 @@ fn tiles(o: &Open, ui: &mut Ui) {
     let hz = fd_core::limits::screen_hz(&o.rec);
     let n = o.rep.stutters.len();
     let per_minute = n as f32 / (s.seconds / 60.0).max(0.1);
-    columns(ui, 4, |ui, i| match i {
+    columns(ui, 4, 12.0, |ui, i| match i {
         0 => {
             let under = b.map(|b| change(s.fps, b.fps)).filter(|x| !x.is_empty()).unwrap_or_else(|| if hz > 0.0 { format!("your screen shows up to {hz:.0}") } else { String::new() });
             parts::tile(ui, "Average", &format!("{:.0}", s.fps), "FPS", &under, "Pictures per second over the whole recording, without menus you left and loading breaks.");
@@ -427,7 +445,7 @@ fn finding(o: &mut Open, ui: &mut Ui, f: &Finding, first: bool) -> Option<Wish> 
                 }
                 if !f.evidence.is_empty() {
                     ui.add_space(6.0);
-                    ui.label(strong("How I know", 14.0));
+                    ui.label(strong("What was measured", 14.0));
                     for e in &f.evidence {
                         ui.horizontal_top(|ui| {
                             ui.label(txt("•", 13.5, t.ink3));
@@ -542,7 +560,9 @@ fn moment(o: &mut Open, ui: &mut Ui, i: usize) {
                 };
                 let name = |x: &str| nice_name(x);
                 list(ui, "Code that was running", b.trail.modules.iter().filter(|m| m.ms > sp.ms * 0.04).map(|m| format!("{}, {}", m.name, ms(m.ms))).collect());
-                list(ui, "Other programs on the processor", b.others.iter().filter(|x| x.ms > sp.ms * 0.05).map(|x| format!("{}, {}", name(&x.name), ms(x.ms))).collect());
+                // Added up over all cores, so a share says more than a time.
+                let all = b.len_ms.max(sp.ms) * o.rec.system.threads.max(1) as f32;
+                list(ui, "Other programs' share of the processor", b.others.iter().filter(|x| x.ms > all * 0.01).map(|x| format!("{}, {:.0}%", name(&x.name), x.ms / all * 100.0)).collect());
                 list(
                     ui,
                     "Files the game read",
@@ -609,7 +629,7 @@ fn more(o: &mut Open, ui: &mut Ui, wish: &mut Option<Wish>) {
             let lines = &o.lines;
             let v = &mut o.view;
             for pair in lines.chunks(2) {
-                columns(ui, 2, |ui, i| {
+                columns(ui, 2, 28.0, |ui, i| {
                     if let Some(l) = pair.get(i) {
                         chart::line(ui, v, l);
                     }
@@ -632,7 +652,7 @@ fn more(o: &mut Open, ui: &mut Ui, wish: &mut Option<Wish>) {
     });
     ui.add_space(12.0);
     card_with(ui, 16, t.card, |ui| {
-        ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), Layout::left_to_right(Align::Center), |ui| {
             ui.label(txt("Your note", 14.0, t.ink2));
             let r = ui.add(egui::TextEdit::singleline(&mut o.note).hint_text("For example: high settings, before the new driver").desired_width(f32::INFINITY).margin(vec2(10.0, 7.0)));
             if r.lost_focus() && o.note != o.item.note {
@@ -644,7 +664,7 @@ fn more(o: &mut Open, ui: &mut Ui, wish: &mut Option<Wish>) {
 
 fn table(o: &mut Open, ui: &mut Ui) {
     let t = t();
-    egui::ScrollArea::vertical().id_salt("stutter-table").max_height(300.0).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt("stutter-table").max_height(320.0).min_scrolled_height(320.0).show(ui, |ui| {
         egui::Grid::new("stutters").num_columns(5).spacing([26.0, 5.0]).show(ui, |ui| {
             for h in ["When", "Took", "Usually", "Because of", ""] {
                 ui.label(txt(h, 12.5, t.ink3));
@@ -695,7 +715,7 @@ pub fn number_rows(r: &Recording, rep: &Report) -> (Vec<(&'static str, String)>,
         ("Graphics driver", card.map_or(String::new(), |g| if g.driver_date.is_empty() { g.driver.clone() } else { format!("{} of {}", g.driver, g.driver_date) })),
         ("RAM", if y.ram_gb > 0.0 { format!("{:.0} GB {} at {:.0} MT/s", y.ram_gb, y.ram_type, y.ram_mhz) } else { String::new() }),
         ("Mainboard", y.board.clone()),
-        ("Windows", if y.build > 0 { format!("{} (build {})", y.windows, y.build) } else { y.windows.clone() }),
+        ("Windows", y.windows.clone()),
         ("Screen", screen),
         ("Game file", r.game.exe.clone()),
     ];

@@ -1,8 +1,6 @@
 //! The check-up: what about this PC and its settings holds games back.
 
-use std::collections::BTreeSet;
-
-use egui::{Ui, vec2};
+use egui::Ui;
 use fd_core::checkup::{Check, Status};
 use fd_core::model::SystemInfo;
 use fd_core::report::{Action, Setting, short_card};
@@ -20,7 +18,6 @@ pub struct Checkup {
     busy: bool,
     asked: bool,
     good: bool,
-    turned: BTreeSet<String>,
 }
 
 impl Checkup {
@@ -121,7 +118,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             some.sort_by_key(|x| std::cmp::Reverse(x.status));
             section(ui, head);
             for x in some {
-                if let Some(a) = one(c, ui, x) {
+                if let Some(a) = one(ui, x) {
                     act = Some(a);
                 }
                 ui.add_space(8.0);
@@ -136,7 +133,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     ui.add_space(4.0);
                     for x in good {
                         ui.horizontal_top(|ui| {
-                            ui.label(icon(sign::CHECK, 13.0, t.good_text));
+                            parts::lead(ui, sign::CHECK, 13.0, t.good_text);
                             ui.vertical(|ui| {
                                 ui.set_width(ui.available_width());
                                 ui.spacing_mut().item_spacing.y = 1.0;
@@ -191,14 +188,13 @@ fn overview(c: &Checkup, ui: &mut Ui) {
     });
 }
 
-fn one(c: &mut Checkup, ui: &mut Ui, x: &Check) -> Option<Action> {
+fn one(ui: &mut Ui, x: &Check) -> Option<Action> {
     let t = t();
     let mut act = None;
     let (s, color, word) = status_look(x.status);
     card_with(ui, 16, t.card, |ui| {
         ui.horizontal_top(|ui| {
-            let r = ui.label(icon(s, 19.0, color));
-            r.on_hover_text(word);
+            parts::lead(ui, s, 19.0, color).on_hover_text(word);
             ui.add_space(4.0);
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
@@ -216,7 +212,7 @@ fn one(c: &mut Checkup, ui: &mut Ui, x: &Check) -> Option<Action> {
                 ui.label(body(&x.text));
                 for f in &x.fixes {
                     ui.horizontal_top(|ui| {
-                        ui.label(icon(sign::TIP, 14.0, t.link));
+                        parts::lead(ui, sign::TIP, 14.0, t.link);
                         ui.vertical(|ui| {
                             ui.set_width(ui.available_width());
                             ui.label(txt(&f.text, 14.0, t.ink));
@@ -231,8 +227,6 @@ fn one(c: &mut Checkup, ui: &mut Ui, x: &Check) -> Option<Action> {
             });
         });
     });
-    let _ = &c.turned;
-    let _ = vec2(0.0, 0.0);
     act
 }
 
@@ -243,7 +237,7 @@ fn pc_rows(y: &SystemInfo) -> Vec<(&'static str, String)> {
     }
     v.push(("RAM", if y.ram_gb > 0.0 { format!("{:.0} GB {} at {:.0} MT/s", y.ram_gb, y.ram_type, y.ram_mhz) } else { String::new() }));
     v.push(("Mainboard", y.board.clone()));
-    v.push(("Windows", if y.build > 0 { format!("{} (build {})", y.windows, y.build) } else { y.windows.clone() }));
+    v.push(("Windows", y.windows.clone()));
     for d in &y.displays {
         v.push(("Screen", format!("{} × {} at {:.0} Hz", d.width, d.height, d.hz)));
     }

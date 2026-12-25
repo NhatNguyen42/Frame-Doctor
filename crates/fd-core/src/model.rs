@@ -1,6 +1,8 @@
 //! Everything a recording holds. Plain data with no Windows in it, so the diagnosis can be
 //! tested on any machine and old recordings stay readable.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize};
 
 /// Bumped when the saved format changes in a way older files need help with.
@@ -654,6 +656,9 @@ pub struct Recording {
     /// Programs that held the most RAM, in megabytes.
     #[serde(default)]
     pub ram_users: Vec<Share>,
+    /// What the less known programs in here call themselves, by file name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub names: BTreeMap<String, String>,
     /// Measurements Windows had to throw away because the PC was too busy.
     pub lost: u64,
     /// Percent of all cores this app used while recording.
@@ -661,6 +666,18 @@ pub struct Recording {
     /// Free text the player adds, for telling recordings apart.
     #[serde(default)]
     pub note: String,
+}
+
+impl Recording {
+    /// Every other program that is mentioned somewhere.
+    pub fn programs(&self) -> BTreeSet<&str> {
+        let parts = self.spikes.iter().map(|s| &s.b).chain(self.timeline.iter().map(|s| &s.b)).chain([&self.total]);
+        let mut v: BTreeSet<&str> = parts.flat_map(|b| [&b.others, &b.gpu_others, &b.disk_others, &b.trail.others]).flatten().map(|s| s.name.as_str()).collect();
+        let cards = self.spikes.iter().filter_map(|s| s.card.as_ref()).chain(self.timeline.iter().filter_map(|s| s.card.as_ref()));
+        v.extend(cards.flat_map(|c| &c.others).chain(&self.ram_users).map(|s| s.name.as_str()));
+        v.extend(self.spikes.iter().flat_map(|s| &s.started).map(|s| s.as_str()));
+        v
+    }
 }
 
 #[cfg(test)]

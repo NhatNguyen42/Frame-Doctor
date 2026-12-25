@@ -331,8 +331,7 @@ impl App {
                 Frame::new().fill(t.raised).stroke(Stroke::new(1.0, t.axis)).corner_radius(10).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
                     ui.set_max_width(400.0);
                     ui.horizontal_top(|ui| {
-                        ui.label(icon(if *ok { sign::DONE } else { sign::WARNING }, 16.0, if *ok { t.good } else { t.warn }));
-                        ui.add_space(4.0);
+                        parts::lead(ui, if *ok { sign::DONE } else { sign::WARNING }, 16.0, if *ok { t.good } else { t.warn });
                         ui.add(egui::Label::new(txt(text, 14.0, t.ink)).wrap());
                     });
                 });

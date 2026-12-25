@@ -98,7 +98,7 @@ fn ready(app: &mut App, ui: &mut Ui, s: &State) {
     ui.add_space(12.0);
     let start = app.set.start_key.filter(|_| app.keys_ok.first() == Some(&true)).map(|k| k.label());
     let mark = app.set.mark_key.filter(|_| app.keys_ok.get(1) == Some(&true)).map(|k| k.label());
-    columns(ui, 3, |ui, i| {
+    columns(ui, 3, 12.0, |ui, i| {
         let (n, head, text) = match i {
             0 => ("1", "Press Start", match &start {
                 Some(k) => format!("Then switch to your game. The recording begins with a sound once the game is in front. In the game, {k} starts and stops it too."),
@@ -123,7 +123,7 @@ fn ready(app: &mut App, ui: &mut Ui, s: &State) {
     });
     ui.add_space(10.0);
     ui.horizontal_top(|ui| {
-        ui.label(icon(sign::SHIELD, 15.0, t.good_text));
+        parts::lead(ui, sign::SHIELD, 15.0, t.good_text);
         ui.label(small("Safe with anti-cheats: Frame Doctor only reads what Windows measures anyway. It never touches the game, its files or its memory."));
     });
 
@@ -239,7 +239,7 @@ fn recording(app: &mut App, ui: &mut Ui, s: &State) {
         if last.is_empty() { 0.0 } else { 1000.0 / (last.iter().sum::<f32>() / last.len() as f32) }
     };
     let gpu = n.second.as_ref().and_then(|s| s.gpus.iter().map(|g| g.load).max_by(|a, b| a.total_cmp(b)));
-    columns(ui, 4, |ui, i| match i {
+    columns(ui, 4, 12.0, |ui, i| match i {
         0 => parts::tile(ui, "Right now", &if fps > 0.0 { format!("{fps:.0}") } else { "–".into() }, "FPS", "over the last second", ""),
         1 => parts::tile(ui, "Slow frames so far", &n.slow.to_string(), "", &format!("out of {}", n.frames), ""),
         2 => parts::tile(ui, "Graphics card", &gpu.map_or("–".into(), |g| format!("{g:.0}")), "%", "busy", ""),

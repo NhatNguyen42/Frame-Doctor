@@ -18,7 +18,7 @@ use crate::etw::session::Trace;
 use crate::sensors::{Sensors, foreground};
 use crate::track::{Live, Raw, Tracker};
 use crate::util::{qpc_freq, qpc_now};
-use crate::{nt, system, windows};
+use crate::{names, nt, system, windows};
 
 /// Watches all programs with as little effort as possible: who draws how many pictures.
 pub struct Watcher {
@@ -189,6 +189,7 @@ impl Recorder {
         let sensed = self.sensors.join().map_err(|_| "the sensor thread failed".to_string())?;
         let mut r = join(self.pid, raw, sensed, system);
         r.started = self.started;
+        r.names = names::look_up(r.programs());
         r.lost = lost;
         r.own_cpu = (cpu / r.seconds.max(0.1) / system.threads.max(1) as f64 * 100.0) as f32;
         let t0 = self.t0;

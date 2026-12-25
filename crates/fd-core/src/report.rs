@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::drops::{Drop, Why, drops};
 use crate::limits::{CapKind, Limit, Limits, limits, screen, screen_hz};
 use crate::model::*;
-use crate::programs::{Closing, Kind, driver, nice_name, program};
+use crate::programs::{Closing, Kind, driver, learn, nice_name, program};
 use crate::stats::{Stats, frames_in_game, mean, median, percentile, seconds_in_game};
 use crate::stutter::{Cause, Group, Stutter, groups, rhythm, stutters, vram_full};
 
@@ -1269,6 +1269,9 @@ pub fn cause_label(c: &Cause) -> String {
 }
 
 pub fn diagnose(r: &Recording) -> Report {
+    for (exe, name) in &r.names {
+        learn(exe, name);
+    }
     let counts = seconds_in_game(r);
     let frames = frames_in_game(r, &counts);
     let stats = Stats::of(&frames);
