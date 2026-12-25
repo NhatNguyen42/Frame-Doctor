@@ -187,16 +187,23 @@ fn card_guests(sp: &Spike, extra: f32, n: &Normal, r: &Recording) -> Vec<(String
         out.push((o.name.clone(), part));
         left -= part;
     }
-    // A program that uses the card all the time takes its turns between the game's pictures, and
-    // now and then one turn more.
-    if own.is_some_and(|o| o < 0.5)
-        && let Some(o) = c.others.iter().max_by(|a, b| a.ms.total_cmp(&b.ms))
-        && c.share_of(&o.name) >= 0.1
-        && o.ms >= extra * 0.5
-    {
-        out.push((o.name.clone(), left));
+    if own.is_some_and(|o| o < 0.5) {
+        // A program that uses the card all the time takes its turns between the game's pictures,
+        // and now and then one turn more.
+        let always = c.others.iter().max_by(|a, b| a.ms.total_cmp(&b.ms)).filter(|o| c.share_of(&o.name) >= 0.1 && o.ms >= extra * 0.5);
+        if let Some(name) = always.map(|o| o.name.clone()).or_else(|| in_line(sp, extra, r)) {
+            out.push((name, left));
+        }
     }
     out
+}
+
+/// Now and then the accounting misses something. Then it was the program that had work on the card
+/// during most of the frame, and that is known to use the card that much.
+fn in_line(sp: &Spike, extra: f32, r: &Recording) -> Option<String> {
+    let most = |name: &str| r.timeline.iter().filter_map(|s| s.card.as_ref()).flat_map(|c| &c.others).filter(|o| o.name == name).map(|o| o.ms).fold(0.0, f32::max);
+    let there = sp.b.gpu_others.iter().filter(|o| o.ms >= sp.ms * 0.5).map(|o| (&o.name, most(&o.name)));
+    there.filter(|o| o.1 >= extra * 0.5).max_by(|a, b| a.1.total_cmp(&b.1)).map(|o| o.0.clone())
 }
 
 /// How much more than usual the card worked for the game itself around a slow frame, and what it
@@ -615,6 +622,10 @@ pub(crate) mod tests {
         let (cause, share) = top(&slow(22.4, used(203.0, 26.0, 41.0, 144.0)), &r);
         assert_eq!(cause, Cause::GpuProgram("guest.exe".into()));
         assert!(share > 0.9);
+        // Windows lost the guest's part of that moment. The trace only knows who had work waiting.
+        let mut s = slow(56.6, used(402.0, 35.6, 57.0, 4.5));
+        s.b.gpu_others = ["chat.exe", "guest.exe"].map(|n| Share { name: n.into(), ms: 55.0 }).to_vec();
+        assert_eq!(top(&s, &r).0, Cause::GpuProgram("guest.exe".into()));
         // Here the picture itself was heavy, whoever else is there.
         assert_eq!(top(&slow(90.0, used(300.0, 26.0, 121.0, 160.0)), &r).0, Cause::GpuWork);
 

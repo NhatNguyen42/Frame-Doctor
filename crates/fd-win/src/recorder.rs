@@ -216,6 +216,14 @@ fn frames_between(frames: &[Frame], lo: f64, hi: f64) -> f32 {
     frames[from..].iter().take_while(|f| start(f) < hi).map(|f| ((f.t.min(hi) - start(f).max(lo)) / (f.t - start(f))) as f32).sum()
 }
 
+/// The same for a stretch that may reach beyond the end of the recording. The game went on after
+/// that, at the pace of its last seconds.
+fn frames_until(frames: &[Frame], lo: f64, hi: f64, end: f64) -> f32 {
+    let last = end.min(3.0);
+    let pace = if last > 0.0 { frames_between(frames, end - last, end) as f64 / last } else { 0.0 };
+    frames_between(frames, lo, hi) + (pace * (hi - end.max(lo)).max(0.0)) as f32
+}
+
 fn join(pid: u32, raw: Raw, sensed: Sensed, system: &SystemInfo) -> Recording {
     let freq = qpc_freq() as f64;
     let sec = |t: i64| (t - raw.t0) as f64 / freq;
@@ -226,7 +234,7 @@ fn join(pid: u32, raw: Raw, sensed: Sensed, system: &SystemInfo) -> Recording {
     let frames = &r.frames;
     let used = |lo: i64, hi: i64| {
         let mut u = card_use(&sensed.used, lo, hi, sensed.card_key?, pid, &sensed.names)?;
-        u.frames = frames_between(frames, sec(lo), sec(hi));
+        u.frames = frames_until(frames, sec(lo), sec(hi), seconds);
         Some(u)
     };
 
@@ -378,6 +386,9 @@ mod tests {
         assert!((frames_between(&frames, 0.301, 0.304) - 0.3).abs() < 0.01);
         assert_eq!(frames_between(&frames, 2.0, 3.0), 0.0);
         assert_eq!(frames_between(&[], 0.0, 1.0), 0.0);
+        // The recording ends after one second, the reading of the card a little later.
+        assert!((frames_until(&frames, 0.9, 1.15, 1.0) - 25.0).abs() < 0.01);
+        assert!((frames_until(&frames, 0.2, 0.4, 1.0) - 20.0).abs() < 0.01);
     }
 
     #[test]
