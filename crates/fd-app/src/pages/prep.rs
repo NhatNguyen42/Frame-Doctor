@@ -342,12 +342,7 @@ fn options(app: &mut App, ui: &mut Ui) {
 /// Ending a program by force can lose work, so it is asked every time.
 fn sure(app: &mut App, ui: &mut Ui) {
     let Some(r) = app.prep.sure.clone() else { return };
-    let m = egui::Modal::new(egui::Id::unique("sure")).show(ui.ctx(), |ui| {
-        ui.set_width(400.0);
-        ui.label(strong(format!("End {} now?", r.name()), 19.0));
-        ui.add_space(4.0);
-        ui.label(body("Anything you have not saved in it will be lost."));
-        ui.add_space(14.0);
+    let dismissed = parts::dialog(ui.ctx(), "sure", &format!("End {} now?", r.name()), "Anything you have not saved in it will be lost.", |ui| {
         ui.horizontal(|ui| {
             if button(ui, Kind::Danger, "", "End it").clicked() {
                 app.jobs.end_now(r.clone());
@@ -358,7 +353,7 @@ fn sure(app: &mut App, ui: &mut Ui) {
             }
         });
     });
-    if m.should_close() {
+    if dismissed {
         app.prep.sure = None;
     }
 }

@@ -107,6 +107,25 @@ pub fn card_with<R>(ui: &mut Ui, margin: i8, fill: Color32, add: impl FnOnce(&mu
     .inner
 }
 
+/// A question in the middle of the window. True when it was dismissed by a click beside it or by
+/// the escape key.
+pub fn dialog(ctx: &egui::Context, id: &str, title: &str, text: &str, add: impl FnOnce(&mut Ui)) -> bool {
+    let t = t();
+    let shadow = egui::epaint::Shadow { offset: [0, 12], blur: 40, spread: 0, color: Color32::from_black_alpha(110) };
+    let f = Frame::new().fill(t.card).stroke(Stroke::new(1.0, t.axis)).corner_radius(14).inner_margin(Margin::same(24)).shadow(shadow);
+    egui::Modal::new(egui::Id::unique(id))
+        .frame(f)
+        .show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.label(strong(title, 19.0));
+            ui.label(body(text));
+            ui.add_space(14.0);
+            add(ui);
+        })
+        .should_close()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Primary,

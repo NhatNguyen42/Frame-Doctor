@@ -157,12 +157,8 @@ fn ask_delete(app: &mut App, ui: &mut Ui) {
     if n == 0 {
         return;
     }
-    let m = egui::Modal::new(egui::Id::unique("delete")).show(ui.ctx(), |ui| {
-        ui.set_width(400.0);
-        ui.label(strong(if n == 1 { "Delete this recording?".to_string() } else { format!("Delete {n} recordings?") }, 19.0));
-        ui.add_space(4.0);
-        ui.label(body("This cannot be undone."));
-        ui.add_space(14.0);
+    let title = if n == 1 { "Delete this recording?".to_string() } else { format!("Delete {n} recordings?") };
+    let dismissed = parts::dialog(ui.ctx(), "delete", &title, "This cannot be undone.", |ui| {
         ui.horizontal(|ui| {
             if button(ui, Kind::Danger, "", "Delete").clicked() {
                 for f in std::mem::take(&mut app.history.drop) {
@@ -177,7 +173,7 @@ fn ask_delete(app: &mut App, ui: &mut Ui) {
             }
         });
     });
-    if m.should_close() {
+    if dismissed {
         app.history.drop.clear();
     }
 }

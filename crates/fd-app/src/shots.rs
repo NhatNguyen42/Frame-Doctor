@@ -47,6 +47,7 @@ pub fn drive(args: &[String]) {
             let engine = Engine::start(tx.clone(), wake.clone());
             let mut app = App::with(&cc.egui_ctx, folder.clone(), engine, Jobs::new(tx, wake, &folder), news, fd_win::util::is_elevated());
             (app.set.length, app.set.sounds) = (seconds, false);
+            app.asks_first = false;
             Ok(Box::new(Drive { app, pid, out, step: 0, began: std::time::Instant::now() }))
         }),
     );
@@ -170,7 +171,7 @@ impl Shot {
                 state.phase = Phase::Armed;
                 state.game = Some(game);
             }
-            "recording" => {
+            "recording" | "closing" => {
                 state.phase = Phase::Recording;
                 state.game = Some(game);
                 let r = first.clone().unwrap_or_default();
@@ -183,6 +184,8 @@ impl Shot {
         let jobs = Jobs::new(tx.clone(), || {}, &folder);
         let mut app = App::with(ctx, folder, Engine::asleep(state), jobs, news, !args.iter().any(|a| a == "--no-admin"));
         app.set.look = if args.iter().any(|a| a == "--light") { Look::Light } else { Look::Dark };
+        app.asks_first = false;
+        app.leaving = page == "closing";
         for p in &recs {
             if let Ok(r) = store::read(p) {
                 let rep = diagnose(&r);

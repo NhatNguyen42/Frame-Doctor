@@ -320,7 +320,8 @@ fn tiles(o: &Open, ui: &mut Ui) {
         _ => {
             let d = s.latency_ms;
             if d > 0.0 {
-                parts::tile(ui, "Delay to the screen", &format!("{d:.0}"), "ms", if s.direct > 0.5 { "straight to the screen" } else { "through the Windows desktop" }, "From the moment the game hands a picture over until you see it. The time the game itself needs comes on top.");
+                let d = if d < 9.95 { format!("{d:.1}") } else { format!("{d:.0}") };
+                parts::tile(ui, "Delay to the screen", &d, "ms", if s.direct > 0.5 { "straight to the screen" } else { "through the Windows desktop" }, "From the moment the game hands a picture over until you see it. The time the game itself needs comes on top.");
             } else {
                 parts::tile(ui, "Usual frame", &format!("{:.1}", s.median_ms), "ms", "time between two pictures", "");
             }

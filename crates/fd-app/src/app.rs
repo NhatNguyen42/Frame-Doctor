@@ -51,8 +51,10 @@ pub struct App {
     pub settings: settings::Page,
     notes: Vec<(Instant, String, bool)>,
     /// The player wants to close the app while things are still changed for a game.
-    leaving: bool,
+    pub leaving: bool,
     leave: bool,
+    /// Off in test modes, which close without asking.
+    pub asks_first: bool,
     unread: bool,
 }
 
@@ -109,6 +111,7 @@ impl App {
             notes: Vec::new(),
             leaving: false,
             leave: false,
+            asks_first: true,
             unread: false,
         };
         app.look(ctx);
@@ -228,13 +231,16 @@ impl App {
                 }
                 Done::Undone(problems) => {
                     self.prep.busy = false;
-                    if problems.is_empty() {
+                    // Stay open when something needs the player's eye.
+                    let fine = problems.is_empty();
+                    if fine {
                         self.note("Everything is back as it was", true);
                     }
                     problems.into_iter().for_each(|p| self.note(p, false));
                     self.prep.steps.clear();
                     self.prep.refresh(&self.jobs, self.skip());
-                    self.leave |= self.leaving;
+                    self.leave |= self.leaving && fine;
+                    self.leaving &= fine;
                 }
                 Done::Memory { before, after } => {
                     self.note(memory_text(before, after), true);
@@ -349,7 +355,7 @@ impl App {
     /// Asks before leaving things changed.
     fn leaving(&mut self, ctx: &egui::Context) {
         let recording = self.phase() == Phase::Recording;
-        if ctx.input(|i| i.viewport().close_requested()) && !self.leave && (recording || !self.jobs.changes().is_empty()) {
+        if ctx.input(|i| i.viewport().close_requested()) && self.asks_first && !self.leave && (recording || !self.jobs.changes().is_empty()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.leaving = true;
         }
@@ -366,12 +372,7 @@ impl App {
                 self.leaving = false;
                 return;
             }
-            egui::Modal::new(egui::Id::unique("leaving")).show(ctx, |ui| {
-                ui.set_width(430.0);
-                ui.label(strong("A recording is running", 19.0));
-                ui.add_space(4.0);
-                ui.label(parts::body("If you close Frame Doctor now, there will be no report about it."));
-                ui.add_space(14.0);
+            let dismissed = parts::dialog(ctx, "leaving", "A recording is running", "If you close Frame Doctor now, there will be no report about it.", |ui| {
                 ui.horizontal(|ui| {
                     if button(ui, Kind::Primary, "", "Keep recording").clicked() {
                         self.leaving = false;
@@ -381,14 +382,14 @@ impl App {
                     }
                 });
             });
+            self.leaving &= !dismissed;
             return;
         }
-        egui::Modal::new(egui::Id::unique("leaving")).show(ctx, |ui| {
-            ui.set_width(430.0);
-            ui.label(strong("Put everything back first?", 19.0));
-            ui.add_space(4.0);
-            ui.label(parts::body(format!("Your PC is still set up for a game: {}.", changes.summary())));
-            ui.add_space(14.0);
+        let mut text = format!("Your PC is still set up for a game: {}.", changes.summary());
+        if recording {
+            text.push_str(" A recording is running too, and there will be no report about it if you close Frame Doctor now.");
+        }
+        let dismissed = parts::dialog(ctx, "leaving", "Put everything back first?", &text, |ui| {
             if self.prep.busy {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -409,6 +410,7 @@ impl App {
                 }
             });
         });
+        self.leaving &= !dismissed || self.prep.busy;
     }
 }
 
