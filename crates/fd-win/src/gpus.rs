@@ -105,6 +105,12 @@ pub fn hardware_scheduling() -> Option<bool> {
     (bits & 1 != 0).then_some(bits & 2 != 0)
 }
 
+/// Memory of the biggest graphics card in this PC.
+pub fn largest_memory_mb() -> f32 {
+    static MB: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *MB.get_or_init(|| Cards::find().cards.iter().map(|c| c.info.vram_mb).fold(0.0, f32::max))
+}
+
 impl Cards {
     pub fn find() -> Cards {
         let nvml = Nvml::load();

@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use fd_core::report::{Report, Severity, diagnose};
+use fd_core::report::{Finding, Report, Severity, diagnose};
 
 struct Scene {
     name: &'static str,
@@ -14,7 +14,7 @@ struct Scene {
     guest: Option<(&'static str, &'static str)>,
     /// Any of these findings is a right answer.
     expect: &'static [&'static str],
-    /// Words that have to be in the title.
+    /// Words that have to be in the title or the evidence.
     title: &'static str,
 }
 
@@ -82,7 +82,9 @@ fn judge(s: &Scene, r: &Report) -> bool {
     let hit = r.findings.iter().find(|f| s.expect.contains(&f.id.as_str()));
     // The planted problem must also be the loudest one of its kind.
     let first = r.findings.iter().find(|f| f.id.split('-').next() == hit.and_then(|h| h.id.split('-').next()));
-    hit.is_some_and(|h| h.title.contains(s.title) && first.is_some_and(|f| f.id == h.id))
+    // With real programs on the same card or processor, the planted one is one name among several.
+    let named = |h: &Finding| h.title.contains(s.title) || h.evidence.iter().any(|e| e.contains(s.title));
+    hit.is_some_and(|h| named(h) && first.is_some_and(|f| f.id == h.id))
 }
 
 pub fn run(args: &[String]) {

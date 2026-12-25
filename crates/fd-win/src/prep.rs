@@ -21,7 +21,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::nt::{self, MemoryCommand, ProcessInfo};
 use crate::util::{from_wide, is_elevated, last_error, wide, win_error};
-use crate::{facts, pdh, power, windows};
+use crate::{facts, gpus, pdh, power, windows};
 
 pub fn windows_dir() -> String {
     let mut b = [0u16; 260];
@@ -58,7 +58,9 @@ pub fn running(skip: &[u32], time: Duration) -> Vec<Running> {
     let mut on_card: HashMap<u32, f32> = HashMap::new();
     if let Some(q) = &query {
         q.collect();
-        for (name, v) in q.values(vram) {
+        // Some programs reserve far more than there is; Windows counts that as used.
+        let most = gpus::largest_memory_mb() as f64 * 1_048_576.0;
+        for (name, v) in q.values(vram).into_iter().filter(|x| x.1 < most) {
             // pid_1234_luid_0x00000000_0x0001_phys_0
             if let Some(pid) = name.split('_').nth(1).and_then(|p| p.parse().ok()) {
                 *on_card.entry(pid).or_default() += (v / 1_048_576.0) as f32;

@@ -1,6 +1,7 @@
 //! Developer tool: runs the measuring parts without the window.
 
 mod lab;
+mod preptest;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
@@ -125,6 +126,14 @@ fn main() {
                 println!("{}", serde_json::to_string(s).unwrap());
             }
         }
+        // What the preparation page would show. Changes nothing.
+        Some("prep") => {
+            let w = fd_win::prep::windows_dir();
+            for r in fd_win::prep::candidates(&[]) {
+                println!("{:5} {:<34} {:<52} {} processes, windows {:?}", format!("{:?}", r.advice(&w)), r.name(), r.uses(), r.pids.len(), r.windows);
+            }
+        }
+        Some("preptest") => preptest::run(),
         Some("sense") => {
             let pid: u32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
             let t = std::time::Instant::now();

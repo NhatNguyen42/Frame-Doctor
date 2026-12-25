@@ -9,6 +9,8 @@
 // A console program would have to tell its console about every new thread, which games never do.
 #![windows_subsystem = "windows"]
 
+mod dummy;
+
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
@@ -484,6 +486,10 @@ fn hog(o: &Opt, bursts: bool) {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "dummy") {
+        return dummy::run(args.get(2).map_or("normal", |a| a));
+    }
     let o = options();
     if o.mode == "hog" || o.mode == "hog-spike" {
         return hog(&o, o.mode == "hog-spike");
