@@ -813,7 +813,8 @@ pub fn judge(f: &Facts, clock: Clock) -> Vec<Check> {
                     parts.push(p);
                 }
             }
-            vec![on(g[g.len() - 1].at), join(&parts)]
+            // A bad contact can fill the log with thousands of them.
+            vec![on(g[g.len() - 1].at), if g.len() > 1 { format!("{} ({} entries)", parts.join("; "), g.len()) } else { parts.join("; ") }]
         });
         tables.push(("hardware-error", table(&["When", "Where"], rows.collect())));
     }
@@ -1146,6 +1147,18 @@ mod tests {
         assert!(g.title.contains("3 times") && g.text.contains("Once the driver had to restart"), "{g:?}");
         assert_eq!(g.times.rows[0], ["Day 12, 10:17", "The driver had to restart"]);
         assert_eq!(g.times.rows[2], ["Day 11, 21:00", "An error, the driver kept running"]);
+    }
+
+    #[test]
+    fn hardware_errors_say_where_and_how_many() {
+        let mut f = healthy();
+        f.log = (0..50).map(|m| entry(Trouble::HardwareError, 100 + m, 17)).collect();
+        f.log.extend([entry(Trouble::HardwareError, 120, 47), entry(Trouble::HardwareError, 900, 19)]);
+        let c = judge(&f);
+        let h = find(&c, "hardware-error");
+        assert!(h.title.contains("twice"), "{}", h.title);
+        assert_eq!(h.times.rows[0][1], "PCI Express: the graphics card, an SSD or their slot; Memory (51 entries)");
+        assert_eq!(h.times.rows[1], ["Day 11, 21:00", "Processor"]);
     }
 
     fn with_disks() -> Facts {

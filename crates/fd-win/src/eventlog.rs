@@ -3,6 +3,7 @@
 use std::ffi::CStr;
 use std::io::Read;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use fd_core::checkup::{LogEntry, Trouble};
 use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
@@ -213,13 +214,19 @@ fn date(mut stops: Vec<&mut LogEntry>, starts: &[i64]) {
     let crashes = crash_times();
     let when: Vec<i64> = stops.iter().map(|s| s.at).collect();
     for (s, alive) in stops.into_iter().zip(last_signs(&when)) {
-        if s.exact && s.alive < s.at && s.alive >= alive - 3600 {
-            continue;
-        }
-        (s.exact, s.alive) = (false, alive);
-        if let Some(c) = crashes.iter().find(|c| s.code != 0 && c.1 == s.code && c.0 < s.at && c.0 >= alive - 120) {
-            (s.exact, s.alive) = (true, c.0);
-        }
+        settle(s, alive, &crashes);
+    }
+}
+
+/// Decides between the moments that are known for a stop. `alive` is the last entry in any log.
+fn settle(s: &mut LogEntry, alive: i64, crashes: &[(i64, u32)]) {
+    // If the PC went on writing after someone pressed the power button, that was not the end.
+    if s.button && s.alive < s.at && s.alive >= alive - 120 {
+        return;
+    }
+    (s.button, s.exact, s.alive) = (false, false, alive);
+    if let Some(c) = crashes.iter().find(|c| s.code != 0 && c.1 == s.code && c.0 < s.at && c.0 >= alive - 120) {
+        (s.exact, s.alive) = (true, c.0);
     }
 }
 
@@ -235,8 +242,13 @@ fn last_signs(before: &[i64]) -> Vec<i64> {
     ];
     let mut out = vec![0i64; before.len()];
     std::thread::scope(|s| {
-        // Each log is searched from its end again for every stop, so they go side by side.
-        let all: Vec<_> = logs.iter().map(|log| s.spawn(|| before.iter().map(|t| last_entry(log, *t)).collect::<Vec<i64>>())).collect();
+        // Each log is searched from its end again for every stop, so they go side by side. In a
+        // very large log the oldest stops are left to the others.
+        let search = |log: &str| {
+            let began = Instant::now();
+            before.iter().map(|t| if began.elapsed() < Duration::from_secs(3) { last_entry(log, *t) } else { 0 }).collect::<Vec<i64>>()
+        };
+        let all: Vec<_> = logs.iter().map(|log| s.spawn(move || search(log))).collect();
         for found in all.into_iter().filter_map(|h| h.join().ok()) {
             for (o, t) in out.iter_mut().zip(found) {
                 *o = (*o).max(t);
@@ -408,6 +420,27 @@ mod tests {
         assert_eq!(crash_time(&page), Some((1_798_129_556, 0x116)));
         assert_eq!(crash_time(&page[..100]), None);
         assert_eq!(crash_time(b"something else"), None);
+    }
+
+    #[test]
+    fn the_moment_of_a_stop() {
+        let at = 10_000;
+        let stop = |code: u32, pressed: i64| LogEntry { at, code, alive: pressed, exact: pressed > 0, button: pressed > 0, ..Default::default() };
+        let known = |mut s: LogEntry, alive: i64, crashes: &[(i64, u32)]| {
+            settle(&mut s, alive, crashes);
+            (s.alive, s.exact, s.button)
+        };
+        // Nothing but the last entry.
+        assert_eq!(known(stop(0, 0), 9_000, &[]), (9_000, false, false));
+        // The button came after the last entry, or within its two minutes.
+        assert_eq!(known(stop(0, 9_500), 9_000, &[]), (9_500, true, true));
+        assert_eq!(known(stop(0, 8_950), 9_000, &[]), (8_950, true, true));
+        // Someone pressed it hours before, to wake the PC up. It went on running.
+        assert_eq!(known(stop(0, 2_000), 9_000, &[]), (9_000, false, false));
+        // The crash file of this stop, not that of another code or another time.
+        let files = [(2_000, 0x116), (9_100, 0x1a), (9_700, 0x116)];
+        assert_eq!(known(stop(0x116, 0), 9_000, &files), (9_700, true, false));
+        assert_eq!(known(stop(0xef, 0), 9_000, &files), (9_000, false, false));
     }
 
     fn known(name: &str, letter: &str, serial: &str, number: u32, nvme: bool, port: u8, path: u8) -> Known {
