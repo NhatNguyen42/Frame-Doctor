@@ -173,8 +173,35 @@ impl Ctx<'_> {
         let i = self.r.game.gpu.unwrap_or(0);
         mean(self.play.iter().filter_map(|s| s.gpus.get(i)).map(f))
     }
+    /// How much of the time the graphics card really worked for the game.
     fn gpu_busy(&self) -> f32 {
+        self.avg(|s| s.card.as_ref().filter(|c| c.game_ms > 0.0).map_or(s.b.frac(s.b.gpu_ms), |c| c.frac(c.game_ms)))
+    }
+    /// How much of the time the game had work on the card, running or standing in line.
+    fn gpu_queued(&self) -> f32 {
         self.avg(|s| s.b.frac(s.b.gpu_ms))
+    }
+    /// Other programs on the graphics card with their share of it, largest first.
+    fn guests(&self) -> Vec<(String, f32)> {
+        let mut v: Vec<(String, f32)> = Vec::new();
+        let mut add = |name: &str, x: f32| match v.iter_mut().find(|g| g.0 == name) {
+            Some(g) => g.1 += x,
+            None => v.push((name.to_string(), x)),
+        };
+        let mut n = 0;
+        for s in &self.play {
+            if let Some(c) = &s.card {
+                n += 1;
+                c.others.iter().for_each(|o| add(&o.name, c.frac(o.ms)));
+            }
+        }
+        if n == 0 {
+            n = self.play.len();
+            self.play.iter().for_each(|s| s.b.gpu_others.iter().for_each(|o| add(&o.name, s.b.frac(o.ms))));
+        }
+        v.iter_mut().for_each(|g| g.1 /= n.max(1) as f32);
+        v.sort_by(|a, b| b.1.total_cmp(&a.1));
+        v
     }
     fn others_load(&self) -> f32 {
         let t = self.r.system.threads.max(1) as f32;
@@ -235,7 +262,7 @@ fn fps_finding(c: &Ctx) -> Option<Finding> {
                 "It worked without a break {} of the time, and the processor had to wait for it. That is normal for a game without a frame limit. More FPS can only come from giving the card less to do.",
                 pct(share)
             );
-            evidence.push(format!("The card was {} busy with this game", pct(busy)));
+            evidence.push(format!("The card had work from this game {} of the time", pct(c.gpu_queued())));
             evidence.extend(card_can);
             if l.cpu_fps > s.fps * 1.15 {
                 evidence.extend(cpu_can);
@@ -262,6 +289,14 @@ fn fps_finding(c: &Ctx) -> Option<Finding> {
                 let name = if t.name.starts_with("thread ") { "The busiest thread".to_string() } else { format!("The game's thread \"{}\"", t.name) };
                 evidence.push(format!("{name} set the pace {} of the time", pct(part)));
             }
+            let crowd = c.others_load();
+            if crowd > 0.25 {
+                text += &format!(" Other programs used {} of the processor at the same time, which makes every core slower.", pct(crowd));
+                let all = c.r.total.len_ms * c.r.system.threads.max(1) as f32;
+                for o in c.r.total.others.iter().take(3).filter(|o| o.ms > all * 0.03) {
+                    evidence.push(format!("{}: {} of the processor", nice_name(&o.name), pct(o.ms / all)));
+                }
+            }
             evidence.push(format!("The graphics card was only {} busy", pct(busy)));
             evidence.extend(cpu_can);
             if l.gpu_fps > s.fps * 1.1 {
@@ -280,8 +315,9 @@ fn fps_finding(c: &Ctx) -> Option<Finding> {
                     y.ram_mhz, y.ram_rated_mhz
                 )));
             }
-            if !close.is_empty() && c.others_load() > 0.05 {
-                fixes.push(fix_with(format!("Close {} before you play.", names(&close)), Action::Close(close)));
+            if !close.is_empty() && crowd > 0.05 {
+                let f = fix_with(format!("Close {} before you play.", names(&close)), Action::Close(close));
+                fixes.insert(if crowd > 0.25 { 0 } else { fixes.len() }, f);
             }
         }
         Limit::Background => {
@@ -400,14 +436,10 @@ fn fps_finding(c: &Ctx) -> Option<Finding> {
         text += &format!(" In {} of the time it was something else: {}.", pct(second.1), second.0.label().to_lowercase());
     }
     if main == Limit::Gpu {
-        let other = c.avg(|s| s.b.frac(s.b.gpu_other_ms));
-        if other > 0.06
-            && let Some(o) = c.r.total.gpu_others.first()
-        {
-            evidence.push(format!("Other programs used {} of the card, most of it {}", pct(other), nice_name(&o.name)));
-            if program(&o.name).is_none_or(|k| k.closing != Closing::Never) {
-                fixes.push(fix_with(format!("Close {}. It uses the graphics card too.", nice_name(&o.name)), Action::Close(vec![o.name.clone()])));
-            }
+        let guests = c.guests();
+        let sum: f32 = guests.iter().map(|g| g.1).sum();
+        if sum > 0.05 {
+            evidence.push(format!("Other programs used {} of the card, most of it {}", pct(sum), nice_name(&guests[0].0)));
         }
     }
     Some(Finding { id: format!("limit-{main:?}").to_lowercase(), severity: sev, area: Area::Fps, title, text, evidence, fixes, times: vec![], weight: share })
@@ -686,6 +718,10 @@ fn stutter_finding(c: &Ctx, g: &Group, list: &[Stutter]) -> Finding {
     if g.sure < 0.6 && !matches!(g.cause, Cause::Unknown | Cause::AltTab) {
         evidence.push(format!("This explains {} of the delay; other things added to it", pct(g.sure)));
     }
+    // One short hitch is worth a line, but not an alarm.
+    if g.count == 1 && g.worst_ms < 100.0 {
+        sev = sev.min(Severity::Info);
+    }
     let marked = list.iter().filter(|s| s.marked && *s.cause() == g.cause).count() as u32;
     if marked > 0 {
         evidence.push(format!("You marked {} of these moments yourself", marked));
@@ -814,6 +850,41 @@ fn heat_fixes() -> Vec<Fix> {
         fix("Set a faster fan curve for the card, for example in MSI Afterburner."),
         fix("A frame limit lowers heat at once: the card only works as much as it has to."),
     ]
+}
+
+/// Other programs that take a good part of the graphics card from a game that needs all of it.
+fn guest_finding(c: &Ctx) -> Option<Finding> {
+    if c.limits.share(Limit::Gpu) < 0.3 {
+        return None;
+    }
+    let guests: Vec<(String, f32)> = c.guests().into_iter().filter(|g| g.1 > 0.02 && program(&g.0).is_none_or(|k| k.closing != Closing::Never)).take(4).collect();
+    let sum: f32 = guests.iter().map(|g| g.1).sum();
+    if sum < 0.1 {
+        return None;
+    }
+    let who: Vec<String> = guests.iter().map(|g| g.0.clone()).collect();
+    let own = c.gpu_busy();
+    let mut text = format!("{} used {} of the card while you played, and the game got the rest.", names(&who), pct(sum));
+    let could = c.stats.fps * (own + sum) / own.max(0.05);
+    if own > 0.2 && could > c.stats.fps * 1.05 {
+        text += &format!(" Without {} the game could reach about {could:.0} FPS instead of {:.0}.", if who.len() == 1 { "it" } else { "them" }, c.stats.fps);
+    }
+    let known = guests.iter().any(|g| program(&g.0).is_some_and(|k| k.kind == Kind::Capture));
+    let mut fixes = vec![fix_with(format!("Close {} before you play.", names(&who)), Action::Close(who.clone()))];
+    if known {
+        fixes.push(fix("If you want to keep recording, choose the graphics card's own encoder (NVENC or AMF) and a lower resolution or frame rate."));
+    }
+    Some(Finding {
+        id: "gpu-shared".into(),
+        severity: if sum > 0.25 { Severity::High } else { Severity::Medium },
+        area: Area::Fps,
+        title: if who.len() == 1 { format!("{} takes part of your graphics card", nice_name(&who[0])) } else { "Other programs take part of your graphics card".into() },
+        text,
+        evidence: guests.iter().map(|g| format!("{}: {} of the card", nice_name(&g.0), pct(g.1))).collect(),
+        fixes,
+        times: vec![],
+        weight: sum * 10.0,
+    })
 }
 
 /// Things about the PC that showed while playing.
@@ -1186,6 +1257,7 @@ pub fn diagnose(r: &Recording) -> Report {
 
     let mut findings: Vec<Finding> = Vec::new();
     findings.extend(fps_finding(&c));
+    findings.extend(guest_finding(&c));
     findings.extend(groups.iter().take(6).map(|g| stutter_finding(&c, g, &list)));
     findings.extend(drop_findings(&c, &drops));
     findings.extend(setup_findings(&c));
@@ -1308,6 +1380,52 @@ mod tests {
             assert!(!f.title.ends_with('.'), "{}", f.title);
             assert!(f.fixes.iter().all(|x| x.text.ends_with('.')), "{:?}", f.fixes);
         }
+    }
+
+    #[test]
+    fn a_guest_on_the_graphics_card() {
+        let mut r = base(60.0, 144.0, card);
+        for s in &mut r.timeline {
+            let others = vec![Share { name: "dwm.exe".into(), ms: 40.0 }, Share { name: "obs64.exe".into(), ms: 400.0 }];
+            s.card = Some(CardUse { len_ms: 1000.0, game_ms: 550.0, others });
+        }
+        let d = diagnose(&r);
+        let f = d.findings.iter().find(|f| f.id == "gpu-shared").expect("the guest is named");
+        assert!(f.title.contains("OBS") && f.text.contains("40%") && f.text.contains("about 104 FPS"), "{} | {}", f.title, f.text);
+        assert_eq!(d.headline, f.title);
+        // The Windows desktop is always there and cannot be closed.
+        for s in &mut r.timeline {
+            s.card.as_mut().unwrap().others.pop();
+        }
+        assert!(!diagnose(&r).findings.iter().any(|f| f.id == "gpu-shared"));
+    }
+
+    #[test]
+    fn one_short_hitch_is_no_alarm() {
+        let mut r = base(130.0, 144.0, card);
+        r.normal = vec![Breakdown { len_ms: 7.7, trail: Trail { len_ms: 7.7, gpu_ms: 7.7, ..Default::default() }, ..Default::default() }; 3];
+        let mut b = Breakdown { len_ms: 60.0, gpu_ms: 59.0, ..Default::default() };
+        b.trail = Trail { len_ms: 60.0, gpu_ms: 60.0, ..Default::default() };
+        r.spikes.push(Spike { t: 30.0, ms: 60.0, normal_ms: 7.7, b, ..Default::default() });
+        let d = diagnose(&r);
+        assert_eq!((d.stutters.len(), d.headline.as_str(), d.severity), (1, "The game runs well", Severity::Good), "{:?}", d.findings);
+    }
+
+    #[test]
+    fn a_crowded_processor_is_mentioned() {
+        let mut r = base(70.0, 144.0, |b| {
+            b.gpu_ms = 400.0;
+            b.game_cpu_ms = 1500.0;
+            b.other_cpu_ms = 8000.0;
+            b.top_thread_ms = 990.0;
+            b.others = vec![Share { name: "chrome.exe".into(), ms: 8000.0 }];
+            b.trail.run_ms = 980.0;
+        });
+        r.system.threads = 16;
+        let d = diagnose(&r);
+        let f = d.findings.iter().find(|f| f.id == "limit-cpu").expect("the processor is the limit");
+        assert!(f.text.contains("50% of the processor"), "{}", f.text);
+        assert!(matches!(&f.fixes[0].action, Some(Action::Close(p)) if p == &["chrome.exe"]), "{:?}", f.fixes);
     }
 
     #[test]
