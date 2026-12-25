@@ -106,6 +106,42 @@ fn judge(s: &Scene, r: &Report) -> bool {
     opens && hit.is_some_and(|h| named(h) && first.is_some_and(|f| f.id == h.id))
 }
 
+/// "Without it the game could reach about 120 FPS": the same game with and without another program
+/// on the graphics card. Its load is fixed here, not chosen to fit the card.
+pub fn promise() {
+    let dir = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+    let (lab, guest) = (dir.join("fd-lab.exe"), dir.join("fd-guest.exe"));
+    std::fs::copy(&lab, &guest).unwrap();
+    let system = fd_win::system::read();
+    let record = |game: &str, other: Option<&str>| {
+        let other = other.map(|a| start(&guest, a, 12.0));
+        let (game, pid) = start(&lab, game, 12.0);
+        std::thread::sleep(Duration::from_millis(1800));
+        let rec = fd_win::recorder::Recorder::start("FrameDoctorLab", pid, false).expect("start");
+        while rec.seconds() < 5.0 {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let r = rec.stop(&system).expect("stop");
+        drop((game, other));
+        r
+    };
+    for (game, other) in [
+        ("gpu --gpu 16000", "gpu --at 1330 --gpu 16000"),
+        ("gpu --gpu 8000", "cap --at 1330 --fps 60 --gpu 16000"),
+        ("gpu --gpu 20000", "cap --at 1330 --fps 60 --gpu 8000"),
+    ] {
+        let (shared, alone) = (record(game, Some(other)), record(game, None));
+        let (a, b) = (diagnose(&shared), diagnose(&alone));
+        let text = a.findings.iter().find(|f| f.id == "gpu-shared").map_or("nobody else on the card", |f| &f.text);
+        println!("{game} beside {other}: {:.0} FPS, alone {:.0} FPS", a.stats.fps, b.stats.fps);
+        println!("      {text}");
+        for (name, r) in [("shared", &shared), ("alone", &alone)] {
+            let own: Vec<String> = r.timeline.iter().filter_map(|s| s.card.as_ref()).map(|c| format!("{:.0}%/{:.1} ms", 100.0 * c.game_ms / c.len_ms.max(1.0), c.game_ms / c.frames.max(1.0))).collect();
+            println!("      {name}: own share/per picture {}", own.join(" "));
+        }
+    }
+}
+
 pub fn run(args: &[String]) {
     let seconds: f64 = args.iter().position(|a| a == "--seconds").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(6.0);
     let wanted: Vec<&String> = args.iter().filter(|a| SCENES.iter().any(|s| s.name == a.as_str())).collect();
