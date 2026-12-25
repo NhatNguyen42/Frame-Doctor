@@ -133,6 +133,11 @@ fn sense(pid: u32, ping: bool, start: Arc<AtomicI64>, halt: Arc<AtomicBool>, lat
             }
         }
     }
+    if let Some(m) = meter.as_mut().filter(|_| start.load(Relaxed) != 0) {
+        // Windows books the last work a moment after it is done.
+        std::thread::sleep(Duration::from_millis(120));
+        out.used.push(m.read());
+    }
     out.card = s.game_card;
     out.card_key = s.game_card.and_then(|i| s.cards.cards.get(i)).map(|c| c.key()).or_else(|| busiest_card(&out.used, pid));
     out.names = meter.map(|m| m.names).unwrap_or_default();

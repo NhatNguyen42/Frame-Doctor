@@ -35,7 +35,7 @@ const SCENES: &[Scene] = &[
         name: "hog",
         game: "cpu --low",
         guest: Some(("fd-hog.exe", "hog")),
-        expect: &["limit-background"],
+        expect: &["limit-background", "stutter-background"],
         title: "",
     },
     Scene {
