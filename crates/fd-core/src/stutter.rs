@@ -171,6 +171,16 @@ fn card_guest(sp: &Spike, r: &Recording) -> Option<(String, f32)> {
         .max_by(|a, b| a.1.total_cmp(&b.1))
 }
 
+/// Did one picture around a gap on the screen keep the card clearly longer than its neighbours did?
+fn heavy_picture(sp: &Spike, extra: f32, r: &Recording) -> bool {
+    let at = |t: f64| r.frames.partition_point(|f| f.t < t);
+    // The picture may have been waiting in line for a moment before the gap.
+    let from = sp.t - sp.ms as f64 / 1000.0 - 0.1;
+    let times = |a: usize, b: usize| r.frames[a..b].iter().map(|f| f.gpu_ms).collect::<Vec<_>>();
+    let usual = median(&times(at(from - 2.0), at(from)));
+    times(at(from), at(sp.t)).into_iter().fold(0.0, f32::max) - usual >= extra * 0.3
+}
+
 /// The causes of one slow frame with their shares, largest first.
 pub fn explain(sp: &Spike, n: &Normal, r: &Recording) -> Vec<(Cause, f32)> {
     let b = &sp.b;
@@ -273,6 +283,11 @@ pub fn explain(sp: &Spike, n: &Normal, r: &Recording) -> Vec<(Cause, f32)> {
         let part = ms.min(gpu);
         put(&mut c, Cause::GpuProgram(name), part);
         gpu -= part;
+    }
+    if gpu > 0.0 && sp.screen && !heavy_picture(sp, gpu, r) {
+        // The card worked as always and finished one picture after the other, but Windows left them out.
+        put(&mut c, Cause::Screen, gpu);
+        gpu = 0.0;
     }
     if gpu > 0.0 {
         let card = r.game.gpu;
@@ -493,6 +508,24 @@ pub(crate) mod tests {
         // One missed refresh of a slow screen is no hitch.
         r.spikes[0].ms = r.spikes[0].normal_ms + 16.7;
         assert!(stutters(&r, |_| true).is_empty());
+    }
+
+    #[test]
+    fn pictures_that_windows_left_out() {
+        let mut r = rec();
+        r.frames = (0..600).map(|i| Frame { t: i as f64 * 0.01, ms: 10.0, gpu_ms: 9.5, ..Default::default() }).collect();
+        // The card never rests, but half a second long no new picture appears.
+        let mut s = spike(500.0, |b| {
+            b.gpu_ms = 498.0;
+            b.trail.pause_ms = 0.0;
+            b.trail.gpu_ms = 495.0;
+        });
+        s.t = 3.0;
+        s.screen = true;
+        assert_eq!(top(&s, &r).0, Cause::Screen);
+        // Now one of them really was that heavy.
+        r.frames[260].gpu_ms = 480.0;
+        assert_eq!(top(&s, &r).0, Cause::GpuWork);
     }
 
     #[test]

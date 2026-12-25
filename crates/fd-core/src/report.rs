@@ -1218,9 +1218,14 @@ fn summary(c: &Ctx, list: &[Stutter], groups: &[Group]) -> String {
         let n = real.len() as u32;
         t += &format!("There {} {} in {}", if n == 1 { "was" } else { "were" }, count(n, "stutter", "stutters"), span(s.seconds));
         if let Some(g) = groups.iter().find(|g| g.cause != Cause::AltTab && g.cause != Cause::Unknown) {
-            let most = if real.len() == 1 { "" } else if g.count as usize * 2 > real.len() { ", most of them " } else { ", the worst " };
-            let because = cause_words(&g.cause);
-            t += &if real.len() == 1 { format!(", {because}") } else { format!("{most}{because}") };
+            let which = match (real.len(), g.count as usize) {
+                (1, _) => "",
+                (2, 2..) => "both of them ",
+                (all, n) if n >= all => "all of them ",
+                (all, n) if n * 2 > all => "most of them ",
+                _ => "the worst ",
+            };
+            t += &format!(", {which}{}", cause_words(&g.cause));
         }
         t += ".";
     }

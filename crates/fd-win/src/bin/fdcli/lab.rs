@@ -48,7 +48,8 @@ const SCENES: &[Scene] = &[
     Scene {
         name: "gpu-guest",
         game: "gpu",
-        guest: Some(("fd-guest.exe", "gpu")),
+        // Beside the game: a window that is covered gets no new pictures from Windows.
+        guest: Some(("fd-guest.exe", "gpu --at 1330")),
         expect: &["gpu-shared"],
         title: "fd-guest",
     },
@@ -80,11 +81,13 @@ fn start(exe: &std::path::Path, args: &str, seconds: f64) -> (Running, u32) {
 
 fn judge(s: &Scene, r: &Report) -> bool {
     let hit = r.findings.iter().find(|f| s.expect.contains(&f.id.as_str()));
-    // The planted problem must also be the loudest one of its kind.
+    // The planted problem must also be the loudest one of its kind,
     let first = r.findings.iter().find(|f| f.id.split('-').next() == hit.and_then(|h| h.id.split('-').next()));
+    // and the one that the report opens with, if anything is worth opening with.
+    let opens = r.findings.iter().find(|f| f.severity >= Severity::Medium).is_none_or(|f| s.expect.contains(&f.id.as_str()));
     // With real programs on the same card or processor, the planted one is one name among several.
     let named = |h: &Finding| h.title.contains(s.title) || h.evidence.iter().any(|e| e.contains(s.title));
-    hit.is_some_and(|h| named(h) && first.is_some_and(|f| f.id == h.id))
+    opens && hit.is_some_and(|h| named(h) && first.is_some_and(|f| f.id == h.id))
 }
 
 pub fn run(args: &[String]) {

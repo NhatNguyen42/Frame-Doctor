@@ -86,10 +86,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
     }
 }
 
-fn window(full: bool) -> HWND {
+fn window(full: bool, at: i32) -> HWND {
     unsafe {
         let (w, h) = if full { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) } else { (W as i32, H as i32) };
-        let at = if full { 0 } else { 40 };
+        let (x, y) = if full { (0, 0) } else { (at, 40) };
         let inst = GetModuleHandleW(None).unwrap();
         let class = w!("FdLab");
         let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: inst.into(), lpszClassName: class, ..Default::default() };
@@ -99,8 +99,8 @@ fn window(full: bool) -> HWND {
             class,
             w!("Frame Doctor test scene"),
             WS_POPUP,
-            at,
-            at,
+            x,
+            y,
             w,
             h,
             None,
@@ -496,7 +496,9 @@ fn main() {
     }
     println!("pid {}", std::process::id());
     // "--full" covers the main screen, like a borderless game does.
-    let hwnd = window(std::env::args().any(|a| a == "--full"));
+    // "--at 1330" moves the window to the right.
+    let at = std::env::args().skip_while(|a| a != "--at").nth(1).and_then(|a| a.parse().ok()).unwrap_or(40);
+    let hwnd = window(std::env::args().any(|a| a == "--full"), at);
     let dx12 = o.mode == "spike-shader" || std::env::args().any(|a| a == "--dx12");
     let mut d12 = dx12.then(|| Dx12::new(hwnd, o.adapter));
     let mut d11 = (!dx12).then(|| Dx11::new(hwnd, o.adapter));
