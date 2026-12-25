@@ -130,13 +130,19 @@ fn walk(log: &str, question: &str, named: &[&str], at_once: usize, mut each: imp
     }
 }
 
+/// Drivers of disk controllers. Windows notes a disk that does not answer under the driver's name.
+const CONTROLLERS: [&str; 9] = ["stornvme", "storahci", "iaStorA", "iaStorAC", "iaStorAV", "iaStorAVC", "iaStorVD", "secnvme", "rcraid"];
+
 fn kind(from: &str, id: u16) -> Option<Trouble> {
     Some(match (from.to_ascii_lowercase().as_str(), id) {
         ("microsoft-windows-kernel-power", 41) => Trouble::SuddenStop,
-        ("display", 4101) | ("nvlddmkm", 13 | 14 | 153) | ("amdkmdag" | "amdwddmg", _) => Trouble::DisplayReset,
+        // 4101 is Windows' own note on a driver of any maker. The drivers of AMD also write entries
+        // of their own, at every start and without anything being wrong, so those do not count.
+        ("display", 4101) | ("nvlddmkm", 13 | 14 | 153) => Trouble::DisplayReset,
         ("microsoft-windows-whea-logger", 17..=20 | 46 | 47) => Trouble::HardwareError,
         // 51 and 157 also come when someone unplugs a USB stick, so they are looked at separately.
-        ("disk", 7 | 11 | 52 | 153) | ("stornvme" | "storahci" | "iastora" | "iastoravd", 11 | 129) => Trouble::DiskError,
+        ("disk", 7 | 11 | 52 | 153) => Trouble::DiskError,
+        (d, 11 | 129) if CONTROLLERS.iter().any(|c| c.eq_ignore_ascii_case(d)) => Trouble::DiskError,
         ("microsoft-windows-kernel-processor-power", 37) => Trouble::ProcessorHeldBack,
         _ => return None,
     })
@@ -144,21 +150,8 @@ fn kind(from: &str, id: u16) -> Option<Trouble> {
 
 /// Everything of interest in the last `days` days. `disks` are the ones in the PC now.
 pub fn read(days: u32, disks: &[Known]) -> Vec<LogEntry> {
-    let names = [
-        "Microsoft-Windows-Kernel-Power",
-        "Display",
-        "nvlddmkm",
-        "amdkmdag",
-        "amdwddmg",
-        "Microsoft-Windows-WHEA-Logger",
-        "disk",
-        "stornvme",
-        "storahci",
-        "iaStorA",
-        "iaStorAVD",
-        "Microsoft-Windows-Kernel-Processor-Power",
-    ];
-    let who: Vec<String> = names.iter().map(|n| format!("@Name='{n}'")).collect();
+    let names = ["Microsoft-Windows-Kernel-Power", "Display", "nvlddmkm", "Microsoft-Windows-WHEA-Logger", "disk", "Microsoft-Windows-Kernel-Processor-Power"];
+    let who: Vec<String> = names.iter().chain(&CONTROLLERS).map(|n| format!("@Name='{n}'")).collect();
     let recent = format!("TimeCreated[timediff(@SystemTime) <= {}]", days as u64 * 86_400_000);
     let question = format!("*[System[(Provider[{}] or (Provider[@Name='Microsoft-Windows-Kernel-General'] and (EventID=12))) and {recent}]]", who.join(" or "));
     let mut out: Vec<LogEntry> = Vec::new();
@@ -225,7 +218,8 @@ fn settle(s: &mut LogEntry, alive: i64, crashes: &[(i64, u32)]) {
         return;
     }
     (s.button, s.exact, s.alive) = (false, false, alive);
-    if let Some(c) = crashes.iter().find(|c| s.code != 0 && c.1 == s.code && c.0 < s.at && c.0 >= alive - 120) {
+    let mine = crashes.iter().filter(|c| s.code != 0 && c.1 == s.code && c.0 < s.at && c.0 >= alive - 120);
+    if let Some(c) = mine.max_by_key(|c| c.0) {
         (s.exact, s.alive) = (true, c.0);
     }
 }
@@ -365,7 +359,13 @@ impl<'a> Disks<'a> {
             return self.label(&x.3, &x.4);
         }
         let Some(port) = self.ports.iter().find(|p| p.0.eq_ignore_ascii_case(controller)) else { return String::new() };
-        let on: Vec<&Known> = self.now.iter().filter(|k| k.port == port.1 && k.nvme == driver.eq_ignore_ascii_case("stornvme")).collect();
+        // Windows' own two drivers have one kind of disk each. If it does not fit, the numbers have changed.
+        let fits = |k: &Known| match driver.to_ascii_lowercase().as_str() {
+            "stornvme" => k.nvme,
+            "storahci" => !k.nvme,
+            _ => true,
+        };
+        let on: Vec<&Known> = self.now.iter().filter(|k| k.port == port.1 && fits(k)).collect();
         let one = on.iter().find(|k| Some(k.path) == path).or(if on.len() == 1 { on.first() } else { None });
         one.map_or(String::new(), |k| k.fact.label())
     }
@@ -441,6 +441,20 @@ mod tests {
         let files = [(2_000, 0x116), (9_100, 0x1a), (9_700, 0x116)];
         assert_eq!(known(stop(0x116, 0), 9_000, &files), (9_700, true, false));
         assert_eq!(known(stop(0xef, 0), 9_000, &files), (9_000, false, false));
+        // With an empty log, the crash file nearest to the next start.
+        assert_eq!(known(stop(0x116, 0), 0, &files), (9_700, true, false));
+    }
+
+    #[test]
+    fn what_counts_as_trouble() {
+        assert_eq!(kind("Display", 4101), Some(Trouble::DisplayReset));
+        assert_eq!(kind("nvlddmkm", 153), Some(Trouble::DisplayReset));
+        // AMD's driver talks a lot, also when all is well.
+        assert_eq!(kind("amdkmdag", 62464), None);
+        assert_eq!(kind("iaStorAC", 129), Some(Trouble::DiskError));
+        assert_eq!(kind("storahci", 129), Some(Trouble::DiskError));
+        assert_eq!(kind("disk", 129), None);
+        assert_eq!(kind("disk", 157), None);
     }
 
     fn known(name: &str, letter: &str, serial: &str, number: u32, nvme: bool, port: u8, path: u8) -> Known {
@@ -467,6 +481,8 @@ mod tests {
         assert_eq!(d.name(&reset(100, "storahci", r"\Device\RaidPort1", 7)), "");
         assert_eq!(d.name(&reset(100, "stornvme", r"\Device\RaidPort1", 2)), "");
         assert_eq!(d.name(&reset(100, "stornvme", r"\Device\RaidPort9", 0)), "");
+        // Intel's driver can have both kinds of disks.
+        assert_eq!(d.name(&reset(100, "iaStorAC", r"\Device\RaidPort2", 0)), "Fast (C:)");
         // At time 50, number 1 was another disk, which is not in the PC any more.
         d.found = vec![(90, 1, "Old".into(), "s2".into()), (80, 0, "Fast".into(), "s1".into()), (40, 1, "Sold".into(), "s9".into())];
         assert_eq!(d.name(&retry(50, 1)), "Sold");
