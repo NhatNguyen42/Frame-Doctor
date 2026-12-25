@@ -218,7 +218,7 @@ pub fn module(file: &str) -> Option<ModuleRole> {
     let f = file.to_ascii_lowercase();
     Some(match f.as_str() {
         "nvgpucomp64.dll" | "nvgpucomp32.dll" | "nvrtum64.dll" | "d3dcompiler_47.dll" | "d3dcompiler_46.dll" | "d3dcompiler_43.dll"
-        | "dxcompiler.dll" | "dxil.dll" | "igc64.dll" | "amdxc64.dll" | "amdxc32.dll" | "nvvm64.dll" => ShaderCompiler,
+        | "dxcompiler.dll" | "dxil.dll" | "igc64.dll" | "nvvm64.dll" => ShaderCompiler,
         "mono-2.0-bdwgc.dll" | "mono-2.0-boehm.dll" | "coreclr.dll" | "clrgc.dll" => Memory,
         "gameoverlayrenderer64.dll" | "gameoverlayrenderer.dll" => Overlay("Steam overlay"),
         "discordhook64.dll" | "discordhook.dll" => Overlay("Discord overlay"),
@@ -244,7 +244,7 @@ pub fn module(file: &str) -> Option<ModuleRole> {
         | "win32kfull.sys" | "win32kbase.sys" | "win32k.sys" | "ucrtbase.dll" | "windows kernel" => Windows,
         _ => {
             let starts = |list: &[&str]| list.iter().any(|p| f.starts_with(p));
-            if starts(&["nvwgf2um", "nvd3dum", "nvldumd", "nvoglv", "nvppex", "amdxx", "atidxx", "atiumd", "amdvlk", "amdxn", "igd10", "igd11", "igd12", "igvk", "igxelp"]) {
+            if starts(&["nvwgf2um", "nvd3dum", "nvldumd", "nvoglv", "nvppex", "amdxx", "amdxc", "atidxx", "atiumd", "amdvlk", "amdxn", "igd10", "igd11", "igd12", "igvk", "igxelp"]) {
                 GraphicsDriver
             } else {
                 return None;

@@ -1,9 +1,11 @@
 //! Developer tool: runs the measuring parts without the window.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use fd_core::model::Recording;
 use fd_win::etw::providers;
 use fd_win::etw::schema::Ev;
 use fd_win::etw::session::*;
@@ -24,6 +26,24 @@ impl Sink for Count {
         e.1 += ev.data.len() as u64;
         e.2 = e.2.max(ev.data.len());
     }
+}
+
+fn show(r: &Recording) {
+    let d = fd_core::report::diagnose(r);
+    println!("{} ({}, {}, card {:?}, protection {:?}), {:.1} s, {} frames, lost {}, own {:.2}%", r.game.exe, r.game.api, r.game.title, r.game.gpu, r.game.anti_cheat, r.seconds, r.frames.len(), r.lost, r.own_cpu);
+    println!("== {:?}: {}\n{}", d.severity, d.headline, d.summary);
+    for f in &d.findings {
+        println!("\n[{:?}/{:?} {} {:.1}] {}\n  {}", f.severity, f.area, f.id, f.weight, f.title, f.text);
+        f.evidence.iter().for_each(|e| println!("  - {e}"));
+        f.fixes.iter().for_each(|x| println!("  > {}{}", x.text, x.action.as_ref().map_or(String::new(), |a| format!("  [{a:?}]"))));
+    }
+    d.notes.iter().for_each(|n| println!("note: {n}"));
+    println!("\nstutters:");
+    for s in d.stutters.iter().take(20) {
+        println!("  {:6.2} s  {:6.1} ms (normal {:.1}, extra {:.1})  {:?}", s.t, s.worst_ms, s.normal_ms, s.extra_ms, s.causes);
+    }
+    println!("limits: {:?} cap {:?} gpu {:.0} cpu {:.0}", d.limits.shares, d.limits.cap, d.limits.gpu_fps, d.limits.cpu_fps);
+    println!("stats: {:?}", d.stats);
 }
 
 fn main() {
@@ -70,7 +90,9 @@ fn main() {
             let secs: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(5);
             let live = Arc::new(Mutex::new(Live::default()));
             let t0 = util::qpc_now();
-            let tr = Trace::start(&providers::full("FrameDoctorDev"), Tracker::record(live.clone(), pid, t0)).expect("start");
+            let start = Arc::new(AtomicI64::new(0));
+            let tr = Trace::start(&providers::full("FrameDoctorDev"), Tracker::record(live.clone(), pid, start.clone())).expect("start");
+            start.store(util::qpc_now() + util::qpc_freq() / 2, Relaxed);
             let ready = Duration::from_secs_f64((util::qpc_now() - t0) as f64 / util::qpc_freq() as f64);
             std::thread::sleep(Duration::from_secs(secs));
             let (lost, events) = (tr.lost(), tr.events());
@@ -116,6 +138,42 @@ fn main() {
                 println!("took {:?}: {v:?} card {:?}", t.elapsed(), s.game_card);
             }
             println!("{:?}", fd_win::sensors::foreground());
+        }
+        // A whole diagnosis: `play <pid> [seconds] [file to save the recording to]`.
+        Some("play") => {
+            let pid: u32 = args.get(1).and_then(|s| s.parse().ok()).expect("process id");
+            let secs: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(20);
+            let system = fd_win::system::read();
+            let t = std::time::Instant::now();
+            let rec = fd_win::recorder::Recorder::start("FrameDoctorDev", pid, true).expect("start");
+            let ready = t.elapsed();
+            let begin = util::qpc_now();
+            while rec.seconds() < secs as f64 && !rec.live.lock().unwrap().game_gone {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let t = std::time::Instant::now();
+            let r = rec.stop(&system).expect("stop");
+            println!("ready in {ready:?}, stopped in {:?}, began at {begin}", t.elapsed());
+            if let Some(path) = args.get(3) {
+                std::fs::write(path, serde_json::to_string(&r).unwrap()).unwrap();
+            }
+            show(&r);
+        }
+        // The same for a saved recording.
+        Some("read") => {
+            let r: Recording = serde_json::from_str(&std::fs::read_to_string(&args[1]).unwrap()).unwrap();
+            show(&r);
+        }
+        Some("system") => {
+            let t = std::time::Instant::now();
+            let s = fd_win::system::read();
+            println!("{s:#?}\nread in {:?}", t.elapsed());
+            for x in fd_win::smbios::read().sticks {
+                println!("{x:?}");
+            }
+            for d in ["A:\\", "C:\\"] {
+                println!("{d} hard disk: {:?}", fd_win::system::is_hdd(d));
+            }
         }
         _ => println!("usage: fdcli count [seconds] [light|full|nokernel]"),
     }

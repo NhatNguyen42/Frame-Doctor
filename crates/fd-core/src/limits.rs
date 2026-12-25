@@ -211,10 +211,14 @@ fn judge(s: &Second, frames: &[Frame], threads: f32, hz: f32) -> Option<Limit> {
     Some(if run >= f(t.other_ms + t.unknown_ms) { Limit::Cpu } else { Limit::Waiting })
 }
 
-/// Screen refresh rate the game is most likely shown at.
-pub fn screen_hz(r: &Recording) -> f32 {
+/// The screen the game was on, or most likely was on.
+pub fn screen(r: &Recording) -> Option<&DisplayInfo> {
     let d = &r.system.displays;
-    d.iter().find(|d| d.primary).or(d.first()).map_or(0.0, |d| d.hz)
+    r.game.display.and_then(|i| d.get(i)).or_else(|| d.iter().find(|d| d.primary)).or(d.first())
+}
+
+pub fn screen_hz(r: &Recording) -> f32 {
+    screen(r).map_or(0.0, |d| d.hz)
 }
 
 /// `counts[i]` tells whether second `i` belongs to the play time.

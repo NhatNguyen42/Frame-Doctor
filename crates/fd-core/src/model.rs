@@ -479,6 +479,9 @@ pub struct GameInfo {
     pub gpu: Option<usize>,
     pub width: u32,
     pub height: u32,
+    /// Index into [`SystemInfo::displays`] of the screen it was shown on.
+    #[serde(default)]
+    pub display: Option<usize>,
     /// True when the game sits on a spinning hard disk.
     pub on_hdd: bool,
     pub drive: String,
@@ -490,6 +493,9 @@ pub struct GpuInfo {
     pub vendor: String,
     pub vram_mb: f32,
     pub driver: String,
+    /// As 2026-12-25.
+    #[serde(default)]
+    pub driver_date: String,
     pub discrete: bool,
     pub max_core_mhz: f32,
     pub power_limit_w: f32,
@@ -513,6 +519,9 @@ pub struct DisplayInfo {
     pub max_hz: f32,
     pub primary: bool,
     pub gpu: String,
+    /// Windows' own name for it, like DISPLAY1 with a prefix.
+    #[serde(default)]
+    pub id: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -528,6 +537,10 @@ pub struct SystemInfo {
     pub ram_rated_mhz: f32,
     pub ram_type: String,
     pub board: String,
+    #[serde(default)]
+    pub bios: String,
+    #[serde(default)]
+    pub laptop: bool,
     pub windows: String,
     pub build: u32,
     pub gpus: Vec<GpuInfo>,

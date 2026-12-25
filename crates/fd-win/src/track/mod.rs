@@ -6,6 +6,7 @@ pub mod sched;
 pub mod trail;
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 use fd_core::model::*;
@@ -54,6 +55,8 @@ struct Chain {
 /// Everything collected for the game being recorded.
 struct Rec {
     pid: u32,
+    /// Set by the owner once the trace runs; 0 until then.
+    start: Arc<AtomicI64>,
     t0: i64,
     starts: Vec<(i64, u64)>,
     counts: FastMap<u64, u32>,
@@ -140,14 +143,15 @@ impl Tracker {
         }
     }
 
-    /// Records one program in full detail, counting from time `t0`.
-    pub fn record(live: Arc<Mutex<Live>>, pid: u32, t0: i64) -> Tracker {
+    /// Records one program in full detail, counting from the time that `start` will be set to.
+    pub fn record(live: Arc<Mutex<Live>>, pid: u32, start: Arc<AtomicI64>) -> Tracker {
         let mut t = Tracker::light(live);
         t.gpu.keep = (KEEP_SECONDS * t.freq as f64) as i64;
         t.sched = Some(Sched::new(pid, KEEP_SECONDS));
         t.rec = Some(Rec {
             pid,
-            t0,
+            start,
+            t0: i64::MAX,
             starts: Vec::new(),
             counts: FastMap::default(),
             main: 0,
@@ -158,7 +162,7 @@ impl Tracker {
             normal: Vec::new(),
             next_normal: 0,
             seconds: Vec::new(),
-            next_second: t0 + t.freq,
+            next_second: i64::MAX,
             runtime: Runtime::Other,
             saw_d3d12: false,
             udp_in: Vec::new(),
@@ -498,6 +502,9 @@ impl Tracker {
     pub fn finish(mut self, end: i64) -> Raw {
         self.collect();
         let (Some(mut r), Some(s)) = (self.rec.take(), self.sched.take()) else { return Raw::default() };
+        if r.t0 == i64::MAX {
+            r.t0 = end;
+        }
         let end = end.min(self.now.max(r.t0));
         let last = (end - r.t0) as f64 / self.freq as f64;
         r.starts.retain(|x| x.0 <= end);
@@ -594,6 +601,13 @@ impl Sink for Tracker {
         let t = ev.time();
         // The describing events at the start carry no useful time; keep the clock moving forward.
         self.now = self.now.max(t);
+        if let Some(r) = self.rec.as_mut().filter(|r| r.t0 == i64::MAX) {
+            let t0 = r.start.load(Relaxed);
+            if t0 != 0 {
+                r.t0 = t0;
+                r.next_second = t0 + self.freq;
+            }
+        }
         match ev.rec.EventHeader.ProviderId.data1 {
             0x802ec45a => self.graphics_kernel(ev),
             0xca11c036 => match ev.id() {

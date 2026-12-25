@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::drops::{Drop, Why, drops};
-use crate::limits::{CapKind, Limit, Limits, limits, screen_hz};
+use crate::limits::{CapKind, Limit, Limits, limits, screen, screen_hz};
 use crate::model::*;
 use crate::programs::{Closing, Kind, driver, nice_name, program};
 use crate::stats::{Stats, frames_in_game, mean, median, percentile, seconds_in_game};
@@ -938,7 +938,7 @@ fn setup_findings(c: &Ctx) -> Vec<Finding> {
     }
 
     // The screen.
-    if let Some(d) = r.system.displays.iter().find(|d| d.primary).or(r.system.displays.first())
+    if let Some(d) = screen(r)
         && d.max_hz > d.hz * 1.15
     {
         add(
