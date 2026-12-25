@@ -93,6 +93,22 @@ fn main() {
                 println!("{}", serde_json::to_string(s).unwrap());
             }
         }
+        Some("sense") => {
+            let pid: u32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+            let t = std::time::Instant::now();
+            let mut s = fd_win::sensors::Sensors::new(pid, true);
+            println!("ready in {:?}", t.elapsed());
+            for c in &s.cards.cards {
+                println!("{} {:?}", c.counter_name(), c.info);
+            }
+            for _ in 0..args.get(2).and_then(|s| s.parse().ok()).unwrap_or(3) {
+                std::thread::sleep(Duration::from_secs(1));
+                let t = std::time::Instant::now();
+                let v = s.sample();
+                println!("took {:?}: {v:?} card {:?}", t.elapsed(), s.game_card);
+            }
+            println!("{:?}", fd_win::sensors::foreground());
+        }
         _ => println!("usage: fdcli count [seconds] [light|full|nokernel]"),
     }
 }

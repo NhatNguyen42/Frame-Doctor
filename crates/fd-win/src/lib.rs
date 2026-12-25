@@ -1,6 +1,11 @@
 //! The Windows side of Frame Doctor: measuring, reading the PC's state, and changing settings.
 
 pub mod etw;
+pub mod gpus;
 pub mod nt;
+pub mod nvml;
+pub mod pdh;
+pub mod ping;
+pub mod sensors;
 pub mod track;
 pub mod util;
