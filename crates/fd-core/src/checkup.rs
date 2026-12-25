@@ -46,6 +46,15 @@ pub struct DiskFact {
     pub worn: Option<f32>,
     /// It says itself that it is failing.
     pub failing: bool,
+    /// It hangs on a SATA cable instead of sitting in a slot.
+    pub cable: bool,
+}
+
+impl DiskFact {
+    /// `Samsung SSD 990 PRO 2TB (C:, D:)`
+    pub fn label(&self) -> String {
+        if self.letters.is_empty() { self.name.clone() } else { format!("{} ({})", self.name, self.letters.join(", ")) }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -55,8 +64,9 @@ pub struct Startup {
     pub on: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Trouble {
+    #[default]
     SuddenStop,
     DisplayReset,
     HardwareError,
@@ -66,28 +76,39 @@ pub enum Trouble {
     PowerDip,
 }
 
-/// What a Windows stop code usually points to.
-fn stop_reason(code: u32) -> &'static str {
+/// What a Windows stop code usually points to: for a sentence, and for a list.
+fn stop_reason(code: u32) -> (&'static str, &'static str) {
     match code {
-        0 => "without a trace, as in a power cut, a freeze or a push on the reset button",
-        0x113 | 0x116 | 0x117 | 0x119 | 0x141 | 0x142 | 0x10e => "in the graphics driver",
-        0x1a | 0x4e | 0x12b | 0x50 | 0x139 | 0x109 => "because of broken data in memory",
-        0x124 => "because the processor reported a hardware error",
-        0x154 | 0x7a | 0x77 | 0xef | 0xf4 | 0x24 => "because Windows could not read its own data from memory or disk",
-        _ => "in a driver or in Windows itself",
+        0x113 | 0x116 | 0x117 | 0x119 | 0x141 | 0x142 | 0x10e => ("in the graphics driver", "In the graphics driver"),
+        0x1a | 0x4e | 0x12b | 0x50 | 0x139 | 0x109 => ("because of broken data in memory", "Broken data in memory"),
+        0x124 => ("because the processor reported a hardware error", "Hardware error of the processor"),
+        0x154 | 0x7a | 0x77 | 0xef | 0xf4 | 0x24 => {
+            ("because Windows could not read its own data from memory or disk", "Windows could not read its own data from memory or disk")
+        }
+        _ => ("in a driver or in Windows itself", "In a driver or in Windows itself"),
     }
 }
 
-/// Something the Windows log has recorded in the last 30 days.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct LogFact {
+/// One entry of the Windows log from the last 30 days.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LogEntry {
     pub kind: Trouble,
-    pub count: u32,
-    /// Unix time of the latest one.
-    pub last: i64,
-    /// Stop codes with how often each came; 0 = the PC went off without leaving one.
-    #[serde(default)]
-    pub codes: Vec<(u32, u32)>,
+    /// Unix time. A sudden stop is only written down afterwards, so for a stop this is the moment
+    /// Windows started again.
+    pub at: i64,
+    /// A stop: Windows' stop code, 0 = it left none. The graphics driver: 1 = it had to restart.
+    /// Disks and hardware: the number of the entry.
+    pub code: u32,
+    /// The disk it is about, as `DiskFact::label` writes it. Empty if that is unknown.
+    pub disk: String,
+    /// The last sign of life before a stop, Unix time. 0 = unknown.
+    pub alive: i64,
+    /// `alive` is the moment of the stop itself: the crash file or the power button tells.
+    pub exact: bool,
+    /// Someone held the power button.
+    pub button: bool,
+    /// The PC was falling asleep or waking up.
+    pub sleep: bool,
 }
 
 /// A program running in the background right now.
@@ -117,7 +138,7 @@ pub struct Facts {
     pub startup: Vec<Startup>,
     pub busy: Vec<Busy>,
     pub cpu_load: f32,
-    pub log: Vec<LogFact>,
+    pub log: Vec<LogEntry>,
     /// Ticks per second of Windows' precise clock. Shows whether someone switched it to a slow one.
     pub clock_hz: i64,
     pub wifi: Option<bool>,
@@ -153,6 +174,14 @@ impl Group {
     }
 }
 
+/// When something happened, as a small table.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Times {
+    pub head: Vec<String>,
+    /// Newest first.
+    pub rows: Vec<Vec<String>>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Check {
     pub id: String,
@@ -160,8 +189,12 @@ pub struct Check {
     pub status: Status,
     pub title: String,
     pub text: String,
+    pub times: Times,
     pub fixes: Vec<Fix>,
 }
+
+/// Turns a Unix time into the day and the time of day where the player lives, like `Dec 25` and `2:17 PM`.
+pub type Clock<'a> = &'a dyn Fn(i64) -> (String, String);
 
 fn tip(text: impl Into<String>) -> Fix {
     Fix { text: text.into(), action: None }
@@ -182,11 +215,82 @@ fn days(date: &str) -> Option<i64> {
     Some(era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468)
 }
 
-fn ago(now: i64, then: i64) -> String {
-    match (now - then).max(0) / 86_400 {
-        0 => "today".into(),
-        1 => "yesterday".into(),
-        d => format!("{d} days ago"),
+/// Things that happen within this many seconds belong together.
+const NEAR: i64 = 120;
+
+/// Splits entries into events: whatever follows within two minutes is part of the same one.
+/// The newest event comes first, and so does the newest entry in each.
+fn events<'a>(entries: impl Iterator<Item = &'a LogEntry>) -> Vec<Vec<&'a LogEntry>> {
+    let mut v: Vec<&LogEntry> = entries.collect();
+    v.sort_by_key(|e| std::cmp::Reverse(e.at));
+    let mut out: Vec<Vec<&LogEntry>> = Vec::new();
+    for e in v {
+        match out.last_mut() {
+            Some(g) if g[g.len() - 1].at - e.at <= NEAR => g.push(e),
+            _ => out.push(vec![e]),
+        }
+    }
+    out
+}
+
+/// Why the PC stopped: for a sentence, and for a list.
+fn why(e: &LogEntry, log: &[LogEntry]) -> (&'static str, String) {
+    if e.code != 0 {
+        let (said, listed) = stop_reason(e.code);
+        return (said, format!("{listed} (0x{:X})", e.code));
+    }
+    let alive = if e.alive == 0 { e.at } else { e.alive };
+    let just_before = |k: Trouble| log.iter().any(|x| x.kind == k && x.at < e.at && x.at >= alive - NEAR);
+    let (said, listed) = if e.button {
+        ("with the power button, probably because it was frozen", "Switched off with the power button, so it was probably frozen")
+    } else if e.sleep {
+        ("on the way to sleep or back", "On the way to sleep or back")
+    } else if just_before(Trouble::PowerDip) {
+        ("because the power went away", "The power went away: several disks lost it first")
+    } else if just_before(Trouble::DisplayReset) {
+        ("right after an error of the graphics driver", "No trace, but right after an error of the graphics driver")
+    } else {
+        ("without a trace, as in a power cut, a freeze or a push on the reset button", "No trace: a power cut, a freeze or the reset button")
+    };
+    (said, listed.into())
+}
+
+/// The maker's program that tests a disk and updates its firmware.
+fn disk_tool(name: &str) -> &'static str {
+    let n = name.to_ascii_lowercase();
+    if n.contains("samsung") {
+        "Samsung Magician"
+    } else if n.contains("crucial") || n.strip_prefix("ct").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit())) {
+        "Crucial Storage Executive"
+    } else if n.contains("kingston") {
+        "Kingston SSD Manager"
+    } else {
+        "the tool of its maker"
+    }
+}
+
+/// What a disk entry says, the most serious one first.
+fn disk_words(codes: &[u32]) -> &'static str {
+    let has = |c: u32| codes.contains(&c);
+    if has(52) {
+        "Says that it will fail soon"
+    } else if has(7) {
+        "A damaged spot could not be read"
+    } else if has(129) {
+        "Did not answer and was reset"
+    } else if has(11) {
+        "Fault in the connection"
+    } else {
+        "Answered too late, Windows had to ask again"
+    }
+}
+
+/// `C:`, `C: and D:`, `C:, D: and E:`
+fn join(v: &[String]) -> String {
+    match v {
+        [] => String::new(),
+        [a] => a.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
     }
 }
 
@@ -208,11 +312,14 @@ pub fn lanes(width: u8, generation: u8) -> f32 {
     width as f32 * 2f32.powi(generation as i32 - 3)
 }
 
-pub fn judge(f: &Facts) -> Vec<Check> {
+pub fn judge(f: &Facts, clock: Clock) -> Vec<Check> {
     let mut out: Vec<Check> = Vec::new();
     let mut add = |id: &str, group: Group, status: Status, title: String, text: String, fixes: Vec<Fix>| {
-        out.push(Check { id: id.into(), group, status, title, text, fixes });
+        out.push(Check { id: id.into(), group, status, title, text, times: Times::default(), fixes });
     };
+    // Tables for findings, by their id.
+    let mut tables: Vec<(&str, Times)> = Vec::new();
+    let table = |head: &[&str], rows: Vec<Vec<String>>| Times { head: head.iter().map(|h| h.to_string()).collect(), rows };
     use Group::*;
     use Status::*;
     let y = &f.system;
@@ -388,7 +495,7 @@ pub fn judge(f: &Facts) -> Vec<Check> {
     // Memory.
     let sticks = if y.ram_sticks > 0 { format!(", {} stick{}", y.ram_sticks, if y.ram_sticks == 1 { "" } else { "s" }) } else { String::new() };
     let ram = format!("{:.0} GB {}{}{sticks}", y.ram_gb, y.ram_type, if y.ram_mhz > 0.0 { format!("-{:.0}", y.ram_mhz) } else { String::new() });
-    let unstable = f.log.iter().any(|l| l.kind == Trouble::SuddenStop && l.count > 2);
+    let unstable = f.log.iter().filter(|l| l.kind == Trouble::SuddenStop).count() > 2;
     let mut fine = true;
     if y.ram_rated_mhz > 0.0 && y.ram_mhz > 0.0 && y.ram_mhz < y.ram_rated_mhz * 0.95 {
         fine = false;
@@ -540,14 +647,13 @@ pub fn judge(f: &Facts) -> Vec<Check> {
     }
     let mut sick = false;
     for d in &f.disks {
-        let letters = if d.letters.is_empty() { String::new() } else { format!(" ({})", d.letters.join(", ")) };
         if d.failing {
             sick = true;
             add(
                 "disk-health",
                 Health,
                 Bad,
-                format!("The disk {}{letters} says it is failing", d.name),
+                format!("The disk {} says it is failing", d.label()),
                 "Its own health check reports a serious problem.".into(),
                 vec![tip("Copy your important files somewhere else today, then replace the disk.")],
             );
@@ -557,7 +663,7 @@ pub fn judge(f: &Facts) -> Vec<Check> {
                 "disk-health",
                 Health,
                 Warn,
-                format!("The SSD {}{letters} is worn", d.name),
+                format!("The SSD {} is worn", d.label()),
                 format!("It has used {:.0}% of the life its maker planned for.", d.worn.unwrap_or(0.0)),
                 vec![tip("It may go on for a long time, but keep a backup and plan to replace it.")],
             );
@@ -568,7 +674,7 @@ pub fn judge(f: &Facts) -> Vec<Check> {
                 "disk-heat",
                 Health,
                 Warn,
-                format!("The SSD {}{letters} is hot", d.name),
+                format!("The SSD {} is hot", d.label()),
                 format!("It is at {:.0} °C. Above about 80 °C SSDs slow down, and games stutter while loading.", d.temp_c.unwrap_or(0.0)),
                 vec![tip("Put a heat sink on it, or let more air reach it.")],
             );
@@ -579,74 +685,221 @@ pub fn judge(f: &Facts) -> Vec<Check> {
     }
 
     // What the log says.
-    let log = |k: Trouble| f.log.iter().find(|l| l.kind == k);
-    if let Some(l) = log(Trouble::SuddenStop) {
+    let all = |k: Trouble| f.log.iter().filter(move |l| l.kind == k);
+    let on = |at: i64| {
+        let (day, time) = clock(at);
+        format!("{day}, {time}")
+    };
+    let day = |at: i64| {
+        let d = clock(at).0;
+        if d == clock(f.now).0 {
+            "today".to_string()
+        } else if d == clock(f.now - 86_400).0 {
+            "yesterday".into()
+        } else {
+            format!("on {d}")
+        }
+    };
+    let latest = |at: i64| format!("The latest was {} at {}.", day(at), clock(at).1);
+
+    let mut stops: Vec<&LogEntry> = all(Trouble::SuddenStop).collect();
+    stops.sort_by_key(|e| std::cmp::Reverse(e.at));
+    if let Some(newest) = stops.first() {
         let mut fixes = vec![tip("Push in all power cables of the graphics card and the mainboard firmly.")];
         if y.ram_mhz >= 5600.0 || (y.ram_type == "DDR4" && y.ram_mhz >= 3200.0) {
             fixes.push(tip(format!("Your RAM runs at {:.0}, which needs EXPO or XMP. Turn that off in the BIOS for a few days. If the stops end, the RAM speed was the reason.", y.ram_mhz)));
         }
         fixes.push(tip("Watch the temperatures in a recording, and try another version of the graphics driver."));
         fixes.push(tip("If nothing helps, have the power supply checked."));
-        let mut why: Vec<(&str, u32)> = Vec::new();
-        for (code, n) in &l.codes {
-            let r = stop_reason(*code);
-            match why.iter_mut().find(|w| w.0 == r) {
-                Some(w) => w.1 += n,
-                None => why.push((r, *n)),
+        // The last sign of life is all there is, unless something noted the stop itself.
+        let moment = |e: &LogEntry| match (e.alive, e.exact) {
+            (0, _) => ("before ", e.at),
+            (t, true) => ("", t),
+            (t, _) if e.at - t <= 300 => ("about ", t),
+            (t, _) => ("after ", t),
+        };
+        let mut count: Vec<(&str, u32)> = Vec::new();
+        let mut rows = Vec::new();
+        for e in &stops {
+            let (said, listed) = why(e, &f.log);
+            match count.iter_mut().find(|w| w.0 == said) {
+                Some(w) => w.1 += 1,
+                None => count.push((said, 1)),
             }
+            let (how, t) = moment(e);
+            let ((d, time), (d2, again)) = (clock(t), clock(e.at));
+            rows.push(vec![format!("{d}, {how}{time}"), if d == d2 { again } else { format!("{d2}, {again}") }, listed]);
         }
-        why.sort_by_key(|w| std::cmp::Reverse(w.1));
-        let mut text = format!("The latest was {}. ", ago(f.now, l.last));
-        if !why.is_empty() {
-            let v: Vec<String> = why.iter().map(|(r, n)| format!("{} {r}", times(*n))).collect();
-            text += &format!("It stopped {}. ", v.join("; "));
+        count.sort_by_key(|w| std::cmp::Reverse(w.1));
+        let (how, t) = moment(newest);
+        let mut text = format!("The latest was {} {}{}. ", day(t), if how.is_empty() { "at " } else { how }, clock(t).1);
+        // The list below has all of them; more than a few do not fit into a sentence.
+        let few = if count.len() > 4 { 3 } else { count.len() };
+        let mut v: Vec<String> = count[..few].iter().map(|(r, n)| format!("{} {r}", times(*n))).collect();
+        let rest: u32 = count[few..].iter().map(|w| w.1).sum();
+        if rest > 0 {
+            v.push(format!("{} for other reasons", times(rest)));
         }
-        if let Some(d) = log(Trouble::PowerDip) {
-            text += &format!("{} several disks lost power in the same moment. If that was not a power cut at home, suspect the power supply. ", capital(&times(d.count)));
+        text += &format!("It stopped {}. ", v.join("; "));
+        let mut codes: Vec<u32> = stops.iter().map(|e| e.code).filter(|c| *c != 0).collect();
+        codes.sort();
+        codes.dedup();
+        if codes.len() >= 4 {
+            text += &format!("{} different stop codes rarely come from one driver. They point to the hardware: unstable RAM, the power supply or an overclock. ", codes.len());
+        }
+        let dips: Vec<String> = events(all(Trouble::PowerDip)).iter().map(|g| on(g[0].at)).collect();
+        if !dips.is_empty() {
+            text += &format!(
+                "{} several disks lost power in the same moment ({}). If that was not a power cut at home, suspect the power supply. ",
+                capital(&times(dips.len() as u32)),
+                join(&dips[..dips.len().min(4)])
+            );
         }
         text += "Games are often the trigger because they load the PC the most, but no game setting can fix this.";
-        add("stops", Health, if unstable { Bad } else { Warn }, format!("The PC stopped without warning {} in 30 days", times(l.count)), text, fixes);
+        add("stops", Health, if unstable { Bad } else { Warn }, format!("The PC stopped without warning {} in 30 days", times(stops.len() as u32)), text, fixes);
+        tables.push(("stops", table(&["Stopped", "Running again", "What Windows noted"], rows)));
     }
-    if let Some(l) = log(Trouble::DisplayReset) {
+
+    let resets = events(all(Trouble::DisplayReset));
+    if let Some(newest) = resets.first() {
+        let restarts = resets.iter().filter(|g| g.iter().any(|e| e.code == 1)).count();
+        let what = match restarts {
+            0 => "If the driver has to restart, the picture freezes for seconds or the game closes.".to_string(),
+            n if n == resets.len() => "The driver had to restart, which freezes the picture for seconds or closes the game.".into(),
+            n => format!("{} the driver had to restart, which freezes the picture for seconds or closes the game.", capital(&times(n as u32))),
+        };
         add(
             "display-reset",
             Health,
             Warn,
-            format!("The graphics driver reported errors {} in 30 days", times(l.count)),
-            format!("The latest was {}. When the driver has to restart, the picture freezes for seconds or the game closes.", ago(f.now, l.last)),
+            format!("The graphics driver reported errors {} in 30 days", times(resets.len() as u32)),
+            format!("{} {what}", latest(newest[newest.len() - 1].at)),
             vec![
                 tip("Remove any overclock of the graphics card, also in MSI Afterburner."),
                 tip("Install the latest driver, or an older one if this began after an update."),
             ],
         );
+        let rows = resets.iter().map(|g| {
+            let (start, end) = (g[g.len() - 1].at, g[0].at);
+            let mut t = String::from(if g.iter().any(|e| e.code == 1) { "The driver had to restart" } else { "An error, the driver kept running" });
+            if stops.iter().any(|s| s.at > end && s.alive != 0 && s.alive - end <= NEAR) {
+                t += ", then the PC stopped";
+            }
+            vec![on(start), t]
+        });
+        tables.push(("display-reset", table(&["When", "What happened"], rows.collect())));
     }
-    if let Some(l) = log(Trouble::HardwareError) {
+
+    let hard = events(all(Trouble::HardwareError));
+    if let Some(newest) = hard.first() {
         add(
             "hardware-error",
             Health,
             Warn,
-            format!("The hardware reported errors {} in 30 days", times(l.count)),
-            format!("The latest was {}. The PC corrected them, but they point to an unstable part.", ago(f.now, l.last)),
+            format!("The hardware reported errors {} in 30 days", times(hard.len() as u32)),
+            format!("{} The PC corrected them, but they point to an unstable part.", latest(newest[newest.len() - 1].at)),
             vec![tip("Undo any overclock or undervolt of the processor and turn off EXPO or XMP to test. Then update the BIOS.")],
         );
+        let part = |c: u32| match c {
+            17 => "PCI Express: the graphics card, an SSD or their slot",
+            46 | 47 => "Memory",
+            _ => "Processor",
+        };
+        let rows = hard.iter().map(|g| {
+            let mut parts: Vec<String> = Vec::new();
+            for e in g {
+                let p = part(e.code).to_string();
+                if !parts.contains(&p) {
+                    parts.push(p);
+                }
+            }
+            vec![on(g[g.len() - 1].at), join(&parts)]
+        });
+        tables.push(("hardware-error", table(&["When", "Where"], rows.collect())));
     }
-    if let Some(l) = log(Trouble::DiskError) {
-        add(
-            "disk-error",
-            Health,
-            Warn,
-            format!("A disk had trouble {} in 30 days", times(l.count)),
-            format!("The latest was {}. While Windows waits for such a disk, games freeze.", ago(f.now, l.last)),
-            vec![tip("Back up your files, then update the SSD's firmware with the tool of its maker. For disks with a cable, try another one.")],
-        );
+
+    // One time that a disk does not answer often leaves several entries.
+    let mut who: Vec<&str> = Vec::new();
+    for e in all(Trouble::DiskError) {
+        if !who.contains(&e.disk.as_str()) {
+            who.push(&e.disk);
+        }
     }
-    if let Some(l) = log(Trouble::ProcessorHeldBack) {
+    let mut hits: Vec<(i64, &str, Vec<u32>)> = Vec::new();
+    for w in &who {
+        for g in events(all(Trouble::DiskError).filter(|e| e.disk == *w)) {
+            hits.push((g[g.len() - 1].at, w, g.iter().map(|e| e.code).collect()));
+        }
+    }
+    hits.sort_by_key(|h| std::cmp::Reverse(h.0));
+    if let Some(newest) = hits.first() {
+        let fact = |label: &str| f.disks.iter().find(|d| d.label() == label);
+        // Its letter is what people know a disk by.
+        let short = |label: &str| fact(label).filter(|d| !d.letters.is_empty()).map_or(label.to_string(), |d| d.letters.join(", "));
+        let mut named: Vec<String> = who.iter().filter(|w| !w.is_empty()).map(|w| short(w)).collect();
+        named.sort();
+        let title = match (named.len(), who.len()) {
+            (1, 1) => format!("Disk {} had trouble {} in 30 days", named[0], times(hits.len() as u32)),
+            (n, k) if n == k && k <= 4 => format!("Disks {} had trouble in 30 days", join(&named)),
+            (_, 1) => format!("A disk had trouble {} in 30 days", times(hits.len() as u32)),
+            (_, k) => format!("{k} disks had trouble in 30 days"),
+        };
+        // Did something else fail in the same moment? Then the disk is a victim, not the culprit.
+        let near = |at: i64, k: Trouble| all(k).any(|e| (e.at - at).abs() <= NEAR);
+        let others = |at: i64, me: &str| hits.iter().any(|h| h.1 != me && (h.0 - at).abs() <= NEAR);
+        let shared = |h: &(i64, &str, Vec<u32>)| near(h.0, Trouble::DisplayReset) || near(h.0, Trouble::PowerDip) || others(h.0, h.1);
+        let mut text = format!("{} While Windows waits for a disk, games freeze.", latest(newest.0));
+        let mut fixes = Vec::new();
+        if hits.iter().all(shared) {
+            let mut with: Vec<String> = Vec::new();
+            for (found, name) in [
+                (hits.iter().any(|h| near(h.0, Trouble::DisplayReset)), "the graphics driver"),
+                (hits.iter().any(|h| others(h.0, h.1)), "another disk"),
+                (hits.iter().any(|h| near(h.0, Trouble::PowerDip)), "the power of several disks"),
+            ] {
+                if found {
+                    with.push(name.into());
+                }
+            }
+            text += &format!(
+                " {} something else failed within the same two minutes: {}. One bad disk does not do that. The PC as a whole stood still, and {} probably fine.",
+                if hits.len() == 1 { "That time," } else { "Each time," },
+                join(&with),
+                if who.len() == 1 { "the disk is" } else { "the disks are" }
+            );
+            fixes.push(if stops.is_empty() {
+                tip("Undo any overclock, also of the RAM (EXPO or XMP), and push in all power cables firmly.")
+            } else {
+                tip("Find out why the PC stops first. This probably has the same cause.")
+            });
+            fixes.push(tip("If one of these disks ever shows up here alone, copy its files to another disk and test it."));
+        } else {
+            for w in who.iter().filter(|w| hits.iter().any(|h| h.1 == **w && !shared(h))).take(3) {
+                if w.is_empty() {
+                    fixes.push(tip("Keep a backup of your files. Then test the disks and update their firmware with the tool of the maker."));
+                    continue;
+                }
+                let s = short(w);
+                fixes.push(tip(format!("Copy the important files on {s} to another disk. Then test {s} and update its firmware with {}.", disk_tool(w))));
+                if fact(w).is_some_and(|d| d.cable) {
+                    fixes.push(tip(format!("{s} hangs on a cable. Push in both ends firmly, or try another SATA cable.")));
+                }
+            }
+        }
+        let dying = hits.iter().any(|h| h.2.contains(&52));
+        add("disk-error", Health, if dying { Bad } else { Warn }, title, text, fixes);
+        let rows = hits.iter().map(|h| vec![on(h.0), if h.1.is_empty() { "Unknown".into() } else { h.1.to_string() }, disk_words(&h.2).to_string()]);
+        tables.push(("disk-error", table(&["When", "Disk", "What happened"], rows.collect())));
+    }
+
+    let slowed = events(all(Trouble::ProcessorHeldBack));
+    if let Some(newest) = slowed.first() {
         add(
             "held-back",
             Health,
             Warn,
             "The BIOS slowed the processor down".into(),
-            format!("Windows noted this {} in 30 days, last {}. The reasons are heat or a power limit.", times(l.count), ago(f.now, l.last)),
+            format!("Windows noted this {} in 30 days. {} The reasons are heat or a power limit.", times(slowed.len() as u32), latest(newest[newest.len() - 1].at)),
             vec![tip("Clean the cooler. On a laptop, use the original charger and the maker's performance mode.")],
         );
     }
@@ -719,6 +972,11 @@ pub fn judge(f: &Facts) -> Vec<Check> {
         );
     }
 
+    for (id, t) in tables {
+        if let Some(c) = out.iter_mut().find(|c| c.id == id) {
+            c.times = t;
+        }
+    }
     out.sort_by(|a, b| b.status.cmp(&a.status));
     out
 }
@@ -729,7 +987,7 @@ mod tests {
     use crate::model::{DisplayInfo, GpuInfo};
 
     fn healthy() -> Facts {
-        let mut f = Facts { game_mode: true, gpu_scheduling: Some(true), clock_hz: 10_000_000, now: 1_798_200_000, pagefile_mb: 4096.0, ram_avail_mb: 20_000.0, ..Default::default() };
+        let mut f = Facts { game_mode: true, gpu_scheduling: Some(true), clock_hz: 10_000_000, now: NOW, pagefile_mb: 4096.0, ram_avail_mb: 20_000.0, ..Default::default() };
         f.power = Power { name: "Balanced".into(), plan: Plan::Balanced, max_state: 100, ..Default::default() };
         f.system.ram_gb = 32.0;
         (f.system.ram_sticks, f.system.ram_channels) = (2, 2);
@@ -754,6 +1012,25 @@ mod tests {
         f
     }
 
+    /// A simple clock without time zones. The check in `healthy` is made on day 12 at 12:00.
+    fn clock(t: i64) -> (String, String) {
+        (format!("Day {}", t.div_euclid(86_400) - 20_800), format!("{:02}:{:02}", t.rem_euclid(86_400) / 3600, t.rem_euclid(3600) / 60))
+    }
+    fn judge(f: &Facts) -> Vec<Check> {
+        super::judge(f, &clock)
+    }
+    const NOW: i64 = 1_798_200_000;
+    /// Minutes before the check.
+    fn entry(kind: Trouble, minutes: i64, code: u32) -> LogEntry {
+        LogEntry { kind, at: NOW - minutes * 60, code, ..Default::default() }
+    }
+    fn stop(minutes: i64, code: u32, alive: i64) -> LogEntry {
+        LogEntry { alive: NOW - alive * 60, ..entry(Trouble::SuddenStop, minutes, code) }
+    }
+    fn on_disk(minutes: i64, code: u32, disk: &str) -> LogEntry {
+        LogEntry { disk: disk.into(), ..entry(Trouble::DiskError, minutes, code) }
+    }
+
     fn find<'a>(c: &'a [Check], id: &str) -> &'a Check {
         c.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("{id} missing"))
     }
@@ -775,10 +1052,9 @@ mod tests {
         f.system.ram_mhz = 4800.0;
         f.system.displays[0].hz = 60.0;
         f.system.gpus[0].driver_date = "2026-01-10".into();
-        f.log = vec![
-            LogFact { kind: Trouble::SuddenStop, count: 31, last: f.now - 86_400 * 2, codes: vec![(0, 20), (0x116, 6), (0x113, 1), (0x1a, 4)] },
-            LogFact { kind: Trouble::PowerDip, count: 2, last: f.now, codes: vec![] },
-        ];
+        let codes = [(0, 20), (0x116, 6), (0x113, 1), (0x1a, 4)].iter().flat_map(|(c, n)| vec![*c; *n]);
+        f.log = codes.enumerate().map(|(i, c)| stop(2880 + i as i64 * 60, c, 2882 + i as i64 * 60)).collect();
+        f.log.extend([entry(Trouble::PowerDip, 5, 0), entry(Trouble::PowerDip, 1000, 0)]);
         f.busy = vec![Busy { exe: "chrome.exe".into(), cpu: 20.0, ram_mb: 4000.0 }, Busy { exe: "MsMpEng.exe".into(), cpu: 12.0, ram_mb: 300.0 }];
         let c = judge(&f);
         assert_eq!(find(&c, "power").status, Status::Bad);
@@ -793,8 +1069,9 @@ mod tests {
         assert!(find(&c, "driver").title.contains("11 months"), "{}", find(&c, "driver").title);
         assert!(find(&c, "stops").title.contains("31 times"));
         let text = &find(&c, "stops").text;
-        assert!(text.contains("2 days ago") && text.contains("20 times without a trace") && text.contains("7 times in the graphics driver"), "{text}");
-        assert!(text.contains("Twice several disks"), "{text}");
+        assert!(text.contains("on Day 10 about 11:58") && text.contains("20 times without a trace") && text.contains("7 times in the graphics driver"), "{text}");
+        assert!(text.contains("Twice several disks lost power in the same moment (Day 12, 11:55 and Day 11, 19:20)"), "{text}");
+        assert_eq!(find(&c, "stops").times.rows.len(), 31);
         let busy = find(&c, "busy");
         // The virus scanner must not be offered for closing.
         assert_eq!(busy.fixes[0].action, Some(Action::Close(vec!["chrome.exe".into()])));
@@ -804,6 +1081,128 @@ mod tests {
             assert!(c.fixes.iter().all(|x| x.text.ends_with('.')), "{c:?}");
             assert!(c.status == Status::Good || !c.fixes.is_empty(), "{c:?}");
         }
+    }
+
+    #[test]
+    fn every_stop_has_a_time_and_a_reason() {
+        let mut f = healthy();
+        f.log = vec![
+            // The crash file knows the moment.
+            LogEntry { exact: true, ..stop(10, 0x116, 14) },
+            // Only a last sign of life, long before.
+            stop(60, 0, 100),
+            // An error of the graphics driver one minute before the end.
+            stop(300, 0, 301),
+            entry(Trouble::DisplayReset, 302, 1),
+            LogEntry { exact: true, button: true, ..stop(400, 0, 401) },
+            stop(500, 0, 501),
+            entry(Trouble::PowerDip, 501, 0),
+            LogEntry { sleep: true, ..stop(1000, 0, 1001) },
+            // Nothing at all is known about the time before.
+            LogEntry { alive: 0, ..stop(2000, 0x133, 0) },
+        ];
+        // The order in the log does not matter.
+        f.log.reverse();
+        let c = judge(&f);
+        let s = find(&c, "stops");
+        let rows: Vec<String> = s.times.rows.iter().map(|r| r.join(" | ")).collect();
+        assert_eq!(
+            rows,
+            [
+                "Day 12, 11:46 | 11:50 | In the graphics driver (0x116)",
+                "Day 12, after 10:20 | 11:00 | No trace: a power cut, a freeze or the reset button",
+                "Day 12, about 06:59 | 07:00 | No trace, but right after an error of the graphics driver",
+                "Day 12, 05:19 | 05:20 | Switched off with the power button, so it was probably frozen",
+                "Day 12, about 03:39 | 03:40 | The power went away: several disks lost it first",
+                "Day 11, about 19:19 | 19:20 | On the way to sleep or back",
+                "Day 11, before 02:40 | 02:40 | In a driver or in Windows itself (0x133)",
+            ]
+        );
+        assert!(s.title.contains("7 times") && s.text.starts_with("The latest was today at 11:46. "), "{s:?}");
+        let g = find(&c, "display-reset");
+        assert_eq!(g.times.rows, [["Day 12, 06:58", "The driver had to restart, then the PC stopped"]]);
+        // Seven reasons are too many for a sentence.
+        assert!(s.text.contains("; 4 times for other reasons. "), "{}", s.text);
+        assert!(!s.text.contains("different stop codes"));
+        f.log = [0x116, 0xa, 0x1a, 0xef, 0x1a].iter().enumerate().map(|(i, c)| stop(100 + i as i64 * 100, *c, 101 + i as i64 * 100)).collect();
+        assert!(find(&judge(&f), "stops").text.contains("4 different stop codes rarely come from one driver. They point to the hardware"));
+    }
+
+    #[test]
+    fn a_stop_over_midnight_names_both_days() {
+        let mut f = healthy();
+        f.log = vec![stop(12 * 60 - 3, 0, 12 * 60 + 5)];
+        let c = judge(&f);
+        assert_eq!(find(&c, "stops").times.rows[0][..2], ["Day 11, after 23:55", "Day 12, 00:03"]);
+        assert!(find(&c, "stops").text.starts_with("The latest was yesterday after 23:55. "));
+    }
+
+    #[test]
+    fn several_entries_of_the_graphics_driver_are_one_error() {
+        let mut f = healthy();
+        f.log = [(100, 0), (101, 1), (102, 0), (103, 0), (500, 0), (900, 0)].map(|(m, c)| entry(Trouble::DisplayReset, m, c)).into();
+        let c = judge(&f);
+        let g = find(&c, "display-reset");
+        assert!(g.title.contains("3 times") && g.text.contains("Once the driver had to restart"), "{g:?}");
+        assert_eq!(g.times.rows[0], ["Day 12, 10:17", "The driver had to restart"]);
+        assert_eq!(g.times.rows[2], ["Day 11, 21:00", "An error, the driver kept running"]);
+    }
+
+    fn with_disks() -> Facts {
+        let mut f = healthy();
+        f.disks = vec![
+            DiskFact { name: "Samsung SSD 990 PRO 2TB".into(), letters: vec!["C:".into()], ..Default::default() },
+            DiskFact { name: "CT2000MX500SSD1".into(), letters: vec!["D:".into(), "E:".into()], cable: true, ..Default::default() },
+        ];
+        f
+    }
+
+    #[test]
+    fn a_bad_disk_is_named() {
+        let mut f = with_disks();
+        let d = f.disks[1].label();
+        assert_eq!(d, "CT2000MX500SSD1 (D:, E:)");
+        // The reset and the second try belong to the same moment.
+        f.log = vec![on_disk(60, 153, &d), on_disk(61, 129, &d), on_disk(3000, 7, &d)];
+        let c = judge(&f);
+        let x = find(&c, "disk-error");
+        assert_eq!(x.title, "Disk D:, E: had trouble twice in 30 days");
+        assert_eq!(x.times.rows, [["Day 12, 10:59", &d, "Did not answer and was reset"], ["Day 10, 10:00", &d, "A damaged spot could not be read"]]);
+        assert!(x.fixes[0].text.contains("Crucial Storage Executive") && x.fixes[1].text.contains("SATA cable"), "{x:?}");
+        assert_eq!(x.status, Status::Warn);
+        // A disk that announces its end is urgent, and one in a slot has no cable.
+        let s = f.disks[0].label();
+        f.log = vec![on_disk(60, 52, &s)];
+        let c = judge(&f);
+        let x = find(&c, "disk-error");
+        assert_eq!((x.title.as_str(), x.status, x.fixes.len()), ("Disk C: had trouble once in 30 days", Status::Bad, 1));
+        assert!(x.fixes[0].text.contains("Samsung Magician"));
+        // One that is not in the PC any more keeps its model, one without a name stays honest.
+        f.log = vec![on_disk(60, 11, "Old Disk 500GB")];
+        assert_eq!(find(&judge(&f), "disk-error").title, "Disk Old Disk 500GB had trouble once in 30 days");
+        f.log = vec![on_disk(60, 129, ""), on_disk(900, 129, "")];
+        let c = judge(&f);
+        let x = find(&c, "disk-error");
+        assert_eq!((x.title.as_str(), x.times.rows[1][1].as_str()), ("A disk had trouble twice in 30 days", "Unknown"));
+    }
+
+    #[test]
+    fn a_disk_is_not_blamed_when_the_whole_pc_stood_still() {
+        let mut f = with_disks();
+        let (a, b) = (f.disks[0].label(), f.disks[1].label());
+        f.log = vec![entry(Trouble::DisplayReset, 602, 1), on_disk(601, 129, &a), on_disk(600, 129, &b), on_disk(600, 153, &b), stop(100, 0, 101)];
+        let c = judge(&f);
+        let x = find(&c, "disk-error");
+        assert_eq!(x.title, "Disks C: and D:, E: had trouble in 30 days");
+        assert_eq!(x.times.rows.len(), 2);
+        assert!(x.text.contains("two minutes: the graphics driver and another disk. One bad disk does not do that."), "{}", x.text);
+        assert!(x.fixes[0].text.contains("why the PC stops") && !x.fixes.iter().any(|f| f.text.contains("Samsung")), "{x:?}");
+        // Later one of them fails alone, so it is to be looked at after all, and only that one.
+        f.log.push(on_disk(5000, 129, &b));
+        let c = judge(&f);
+        let x = find(&c, "disk-error");
+        assert!(!x.text.contains("does not do that") && x.fixes[0].text.starts_with("Copy the important files on D:, E:"), "{x:?}");
+        assert!(!x.fixes.iter().any(|f| f.text.contains("Samsung")));
     }
 
     #[test]

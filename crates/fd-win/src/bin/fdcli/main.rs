@@ -184,11 +184,13 @@ fn main() {
             let f = fd_win::facts::read(&system);
             println!("read in {:?}", t.elapsed());
             println!("{:?}\ngame mode {} recording {} scheduling {:?} integrity {:?} pagefile {:.0} avail {:.0} up {:.1} h restart {} clock {} wifi {:?} load {:.0}", f.power, f.game_mode, f.background_recording, f.gpu_scheduling, f.memory_integrity, f.pagefile_mb, f.ram_avail_mb, f.uptime_hours, f.restart_waiting, f.clock_hz, f.wifi, f.cpu_load);
-            println!("{:?}\n{:?}\n{:?}", f.drives, f.disks, f.log);
+            println!("{:?}\n{:?}", f.drives, f.disks);
+            f.log.iter().for_each(|l| println!("log: {l:?}"));
             f.startup.iter().for_each(|s| println!("start: {s:?}"));
             f.busy.iter().take(12).for_each(|s| println!("busy: {s:?}"));
-            for c in fd_core::checkup::judge(&f) {
+            for c in fd_core::checkup::judge(&f, &fd_win::util::local_time) {
                 println!("\n[{:?}/{:?} {}] {}\n  {}", c.status, c.group, c.id, c.title, c.text);
+                std::iter::once(&c.times.head).chain(&c.times.rows).filter(|r| !r.is_empty()).for_each(|r| println!("  | {}", r.join(" | ")));
                 c.fixes.iter().for_each(|x| println!("  > {}{}", x.text, x.action.as_ref().map_or(String::new(), |a| format!("  [{a:?}]"))));
             }
         }

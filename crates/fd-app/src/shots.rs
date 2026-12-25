@@ -283,7 +283,7 @@ fn fake(page: &str, tx: &Sender<News>) {
         "checkup" => {
             let s = fd_win::system::read();
             let f = fd_win::facts::read(&s);
-            Done::Checkup(Box::new((s, fd_core::checkup::judge(&f))))
+            Done::Checkup(Box::new((s, fd_core::checkup::judge(&f, &fd_win::util::local_time))))
         }
         _ => {
             let all = fd_win::prep::candidates(&[]);

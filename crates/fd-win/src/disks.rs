@@ -1,7 +1,8 @@
 //! Drives and the health of the disks behind them.
 
 use fd_core::checkup::{DiskFact, DriveFact};
-use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives};
+use windows_sys::Win32::Storage::FileSystem::{BusTypeAta, BusTypeNvme, BusTypeSata, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives};
+use windows_sys::Win32::Storage::IscsiDisc::{IOCTL_SCSI_GET_ADDRESS, SCSI_ADDRESS};
 use windows_sys::Win32::System::Ioctl::*;
 
 use crate::system::{ask_device, is_hdd};
@@ -56,32 +57,54 @@ impl<const N: usize> Bytes<N> {
     }
 }
 
-pub fn disks(drives: &[DriveFact]) -> Vec<DiskFact> {
-    let mut found: Vec<(u32, DiskFact)> = Vec::new();
+/// A disk, and what the Windows log may call it.
+#[derive(Clone, Debug, Default)]
+pub struct Known {
+    pub fact: DiskFact,
+    pub number: u32,
+    pub serial: String,
+    pub nvme: bool,
+    /// Number of its controller, and which connector there.
+    pub port: u8,
+    pub path: u8,
+}
+
+pub fn disks(drives: &[DriveFact]) -> Vec<Known> {
+    let mut found: Vec<Known> = Vec::new();
     for d in drives {
         let Some(n) = number(&d.letter) else { continue };
-        if let Some((_, f)) = found.iter_mut().find(|x| x.0 == n) {
-            f.letters.push(d.letter.clone());
+        if let Some(k) = found.iter_mut().find(|k| k.number == n) {
+            k.fact.letters.push(d.letter.clone());
             continue;
         }
         let path = format!(r"\\.\PhysicalDrive{n}");
         let query = STORAGE_PROPERTY_QUERY { PropertyId: StorageDeviceProperty, QueryType: PropertyStandardQuery, ..Default::default() };
+        let mut k = Known { number: n, ..Default::default() };
         let mut f = DiskFact { letters: vec![d.letter.clone()], ..Default::default() };
         if let Some(b) = ask_device::<_, Bytes<256>>(&path, IOCTL_STORAGE_QUERY_PROPERTY, &query) {
             let b = b.get();
-            // Offset of the product name, stored at byte 16.
-            let at = u32::from_le_bytes(b[16..20].try_into().unwrap()) as usize;
-            if at > 0 && at < b.len() {
-                f.name = String::from_utf8_lossy(&b[at..]).split('\0').next().unwrap_or("").trim().to_string();
-            }
+            let number = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+            // The descriptor holds the offsets of its texts.
+            let text = |at: usize| match number(at) as usize {
+                o if o > 0 && o < b.len() => String::from_utf8_lossy(&b[o..]).split('\0').next().unwrap_or("").trim().to_string(),
+                _ => String::new(),
+            };
+            (f.name, k.serial) = (text(16), text(24));
+            let bus = number(28) as i32;
+            f.cable = bus == BusTypeSata || bus == BusTypeAta;
+            k.nvme = bus == BusTypeNvme;
+        }
+        if let Some(a) = ask_device::<_, SCSI_ADDRESS>(&path, IOCTL_SCSI_GET_ADDRESS, &()) {
+            (k.port, k.path) = (a.PortNumber, a.PathId);
         }
         if let Some(s) = ask_device::<_, STORAGE_PREDICT_FAILURE>(&path, IOCTL_STORAGE_PREDICT_FAILURE, &()) {
             f.failing = s.PredictFailure != 0;
         }
         nvme_health(&path, &mut f);
-        found.push((n, f));
+        k.fact = f;
+        found.push(k);
     }
-    found.into_iter().map(|x| x.1).collect()
+    found
 }
 
 /// NVMe disks keep a health page of 512 bytes.
@@ -126,6 +149,9 @@ mod tests {
     fn the_system_drive_is_found() {
         let d = drives();
         assert!(d.iter().any(|d| d.system && d.total_gb > 10.0 && d.free_gb <= d.total_gb), "{d:?}");
-        assert!(!disks(&d).is_empty());
+        let k = disks(&d);
+        let home = d.iter().find(|d| d.system).unwrap();
+        let k = k.iter().find(|k| k.fact.letters.contains(&home.letter)).expect("the system disk");
+        assert!(!k.fact.name.is_empty() && k.fact.label().contains(&home.letter), "{k:?}");
     }
 }

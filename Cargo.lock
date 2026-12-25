@@ -936,7 +936,7 @@ checksum = "caf1079563223d5d59d83c85886a56e586cfd5c1a26292e971a0fa266531ac5a"
 
 [[package]]
 name = "fd-app"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "eframe",
  "egui",
@@ -951,7 +951,7 @@ dependencies = [
 
 [[package]]
 name = "fd-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -959,14 +959,14 @@ dependencies = [
 
 [[package]]
 name = "fd-lab"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "windows 0.101.0",
 ]
 
 [[package]]
 name = "fd-win"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "fd-core",
  "serde",

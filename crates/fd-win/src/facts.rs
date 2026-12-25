@@ -34,11 +34,12 @@ pub fn set_background_recording(on: bool) -> Result<(), String> {
 pub fn read(system: &SystemInfo) -> Facts {
     // The slow parts wait for different things, so they run side by side.
     std::thread::scope(|s| {
-        let log = s.spawn(|| eventlog::read(30));
         let disks = s.spawn(|| {
             let d = disks::drives();
-            let h = disks::disks(&d);
-            (d, h)
+            let k = disks::disks(&d);
+            // The log speaks of disk numbers and connectors.
+            let log = eventlog::read(30, &k);
+            (d, k.into_iter().map(|k| k.fact).collect(), log)
         });
         let busy = s.spawn(|| busy_programs(Duration::from_millis(1500)));
         let mut f = Facts {
@@ -64,8 +65,7 @@ pub fn read(system: &SystemInfo) -> Facts {
             f.pagefile_mb = mb(p.CommitLimit.saturating_sub(p.PhysicalTotal));
             f.ram_avail_mb = mb(p.PhysicalAvailable);
         }
-        f.log = log.join().unwrap_or_default();
-        (f.drives, f.disks) = disks.join().unwrap_or_default();
+        (f.drives, f.disks, f.log) = disks.join().unwrap_or_default();
         (f.busy, f.cpu_load) = busy.join().unwrap_or_default();
         f
     })

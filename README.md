@@ -3,7 +3,10 @@
 Finds out why a game lags. You start it, play for a minute or two where the game runs badly, and
 it tells you in plain words what held the game back, what caused each stutter, and what helps.
 
-For Windows 10 and 11, written in Rust. One program file, nothing to install.
+For Windows 10 and 11, written in Rust. One program file, nothing to install:
+**[download FrameDoctor.exe](../../releases/latest)**.
+
+![A report: what set the pace of the game, and what caused each stutter](docs/report.png)
 
 ## Find the lag
 
@@ -30,9 +33,10 @@ web page, a table (CSV) or a file that Frame Doctor opens again on another PC.
 
 ## The other pages
 
-* **PC check-up** looks at Windows settings, drivers, memory, disks, sudden stops of the PC and
-  programs in the background. It only reads. Settings change when you press the button next to them,
-  and can be changed back.
+* **PC check-up** looks at Windows settings, drivers, memory, disks and programs in the background.
+  From the Windows log it lists every sudden stop of the PC with its time and likely reason, errors
+  of the graphics driver, and which disk had trouble. It only reads. Settings change when you press
+  the button next to them, and can be changed back.
 * **Game prep** closes or slows down programs you do not need while playing, frees RAM, switches to
   the fastest power plan and pauses a few Windows services. You see the list first and choose.
   Programs are asked to close, so you can still save your work. *Put everything back* restores all

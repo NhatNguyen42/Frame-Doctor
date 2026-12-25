@@ -10,6 +10,7 @@ use fd_core::model::SystemInfo;
 use fd_core::prep::{Before, Changes, Choice, Running};
 use fd_core::report::Setting;
 use fd_win::prep::{self, Closed, Session};
+use fd_win::util::local_time;
 use fd_win::{desk, facts, system};
 
 use crate::engine::News;
@@ -106,7 +107,7 @@ impl Jobs {
         self.run("checkup", |_| {
             let s = system::read();
             let f = facts::read(&s);
-            Some(Done::Checkup(Box::new((s, judge(&f)))))
+            Some(Done::Checkup(Box::new((s, judge(&f, &local_time)))))
         });
     }
 

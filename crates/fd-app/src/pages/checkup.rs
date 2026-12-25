@@ -1,7 +1,9 @@
 //! The check-up: what about this PC and its settings holds games back.
 
+use std::collections::BTreeSet;
+
 use egui::Ui;
-use fd_core::checkup::{Check, Status};
+use fd_core::checkup::{Check, Status, Times};
 use fd_core::model::SystemInfo;
 use fd_core::report::{Action, Setting, short_card};
 
@@ -18,6 +20,8 @@ pub struct Checkup {
     busy: bool,
     asked: bool,
     good: bool,
+    /// Findings whose whole list is shown.
+    long: BTreeSet<String>,
 }
 
 impl Checkup {
@@ -39,6 +43,7 @@ impl Checkup {
     #[cfg(debug_assertions)]
     pub fn unfold(&mut self) {
         self.good = true;
+        self.long = ["stops", "display-reset", "disk-error", "hardware-error"].map(String::from).into();
     }
 }
 
@@ -118,7 +123,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             some.sort_by_key(|x| std::cmp::Reverse(x.status));
             section(ui, head);
             for x in some {
-                if let Some(a) = one(ui, x) {
+                if let Some(a) = one(ui, x, &mut c.long) {
                     act = Some(a);
                 }
                 ui.add_space(8.0);
@@ -188,7 +193,38 @@ fn overview(c: &Checkup, ui: &mut Ui) {
     });
 }
 
-fn one(ui: &mut Ui, x: &Check) -> Option<Action> {
+/// When it happened: the newest few, or all of them.
+fn times(ui: &mut Ui, id: &str, times: &Times, long: &mut BTreeSet<String>) {
+    const FEW: usize = 5;
+    let t = t();
+    let all = times.rows.len();
+    // A button for one more line would only take its place.
+    let shown = if long.contains(id) || all <= FEW + 1 { all } else { FEW };
+    ui.add_space(6.0);
+    egui::Grid::new((id, "times")).num_columns(times.head.len()).spacing([28.0, 5.0]).show(ui, |ui| {
+        for h in &times.head {
+            ui.label(small(h));
+        }
+        ui.end_row();
+        for row in &times.rows[..shown] {
+            for (i, cell) in row.iter().enumerate() {
+                let text = txt(cell, 13.5, if i == 0 { t.ink } else { t.ink2 });
+                ui.add(if i + 1 == row.len() { egui::Label::new(text).wrap() } else { egui::Label::new(text).extend() });
+            }
+            ui.end_row();
+        }
+    });
+    if shown < all {
+        if parts::link(ui, &format!("Show all {all}")).clicked() {
+            long.insert(id.to_string());
+        }
+    } else if all > FEW + 1 && parts::link(ui, "Show fewer").clicked() {
+        long.remove(id);
+    }
+    ui.add_space(4.0);
+}
+
+fn one(ui: &mut Ui, x: &Check, long: &mut BTreeSet<String>) -> Option<Action> {
     let t = t();
     let mut act = None;
     let (s, color, word) = status_look(x.status);
@@ -210,6 +246,9 @@ fn one(ui: &mut Ui, x: &Check) -> Option<Action> {
                     },
                 );
                 ui.label(body(&x.text));
+                if !x.times.rows.is_empty() {
+                    times(ui, &x.id, &x.times, long);
+                }
                 for f in &x.fixes {
                     ui.horizontal_top(|ui| {
                         parts::lead(ui, sign::TIP, 14.0, t.link);

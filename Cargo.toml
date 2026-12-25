@@ -3,9 +3,9 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.101"
 publish = false
 
 [workspace.dependencies]
@@ -22,3 +22,5 @@ egui = "0.38"
 lto = "fat"
 codegen-units = 1
 strip = true
+# Otherwise the program file would tell in which folder, and so by whom, it was built.
+trim-paths = "all"
