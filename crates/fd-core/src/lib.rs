@@ -2,5 +2,8 @@
 //! diagnosis. Nothing in here touches Windows, so all of it can be tested with made-up data.
 
 pub mod intervals;
+pub mod limits;
 pub mod model;
 pub mod pace;
+pub mod programs;
+pub mod stats;
