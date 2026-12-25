@@ -10,6 +10,7 @@ pub mod nvml;
 pub mod pdh;
 pub mod ping;
 pub mod power;
+pub mod prep;
 pub mod recorder;
 pub mod reg;
 pub mod sensors;

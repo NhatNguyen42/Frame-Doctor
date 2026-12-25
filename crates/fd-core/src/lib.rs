@@ -7,6 +7,7 @@ pub mod intervals;
 pub mod limits;
 pub mod model;
 pub mod pace;
+pub mod prep;
 pub mod programs;
 pub mod report;
 pub mod stats;
