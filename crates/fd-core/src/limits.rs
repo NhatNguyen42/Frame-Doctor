@@ -55,6 +55,8 @@ pub enum CapKind {
     VSync,
     /// VSync showing each picture for several refreshes, because frames were slightly too slow.
     VSyncStep(u32),
+    /// VSync, with the screen refreshing at some other pace, for example that of another window.
+    VSyncOther,
     /// Just under the refresh rate, as NVIDIA Reflex and similar do for G-SYNC and FreeSync.
     VariableRefresh,
     /// A limiter: in the game, in the driver, or a tool.
@@ -149,7 +151,7 @@ fn name_cap(fps: f32, hz: f32, vsync: f32) -> CapKind {
             return CapKind::VariableRefresh;
         }
     }
-    CapKind::Limiter
+    if vsync > 0.5 { CapKind::VSyncOther } else { CapKind::Limiter }
 }
 
 /// The verdict for one second. `clock` is how fast the graphics card ran, 1 being its best.

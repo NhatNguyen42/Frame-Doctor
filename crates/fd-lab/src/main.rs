@@ -6,6 +6,9 @@
 //! Modes with spikes on top of a steady 100 FPS: spike-cpu, spike-gpu, spike-disk, spike-page,
 //! spike-shader, spike-wait. "hog" and "hog-spike" only burn processor time in the background.
 
+// A console program would have to tell its console about every new thread, which games never do.
+#![windows_subsystem = "windows"]
+
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;

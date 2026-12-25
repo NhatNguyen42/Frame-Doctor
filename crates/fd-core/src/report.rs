@@ -252,8 +252,14 @@ fn fps_finding(c: &Ctx) -> Option<Finding> {
     let mut fixes = Vec::new();
     let close = closable(c.r);
     let busy = c.gpu_busy();
-    let card_can = (l.gpu_fps > 0.0).then(|| format!("The graphics card needs {} for each frame, enough for about {:.0} FPS", ms(1000.0 / l.gpu_fps), l.gpu_fps));
-    let cpu_can = (l.cpu_fps > 0.0).then(|| format!("The processor needs {} for each frame, enough for about {:.0} FPS", ms(1000.0 / l.cpu_fps), l.cpu_fps));
+    let can = |who: &str, fps: f32| match fps {
+        f if f <= 0.0 => None,
+        // Above that the number means nothing any more.
+        f if f > 1000.0 => Some(format!("The {who} needs less than 1 ms for each frame")),
+        f => Some(format!("The {who} needs {} for each frame, enough for about {f:.0} FPS", ms(1000.0 / f))),
+    };
+    let (card_can, cpu_can) = (can("graphics card", l.gpu_fps), can("processor", l.cpu_fps));
+    let card_was = |only: &str| if busy < 0.01 { "The graphics card had almost nothing to do".to_string() } else { format!("The graphics card was {only}{} busy", pct(busy)) };
     let (title, mut text);
     match main {
         Limit::Gpu => {
@@ -297,7 +303,7 @@ fn fps_finding(c: &Ctx) -> Option<Finding> {
                     evidence.push(format!("{}: {} of the processor", nice_name(&o.name), pct(o.ms / all)));
                 }
             }
-            evidence.push(format!("The graphics card was only {} busy", pct(busy)));
+            evidence.push(card_was("only "));
             evidence.extend(cpu_can);
             if l.gpu_fps > s.fps * 1.1 {
                 evidence.extend(card_can);
@@ -377,6 +383,15 @@ fn fps_finding(c: &Ctx) -> Option<Finding> {
                         fixes.push(fix("Look in the game's video settings for VSync or a frame limit such as \"half refresh rate\"."));
                     }
                 }
+                CapKind::VSyncOther => {
+                    title = format!("The game waits for your screen at {fps:.0} FPS");
+                    text = "VSync is on, so every frame waits until the screen is ready for it. The screen did not run at its full rate here, which happens with G-SYNC or FreeSync, or when another window sets the pace.".to_string();
+                    if fps < c.hz * 0.75 {
+                        sev = Severity::Low;
+                        fixes.push(fix("Turn VSync off in the game and use a frame limit just under your screen's rate instead."));
+                        fixes.push(fix("Use the game's fullscreen mode, and close other windows that show moving pictures."));
+                    }
+                }
                 CapKind::Limiter => {
                     let near = c.hz <= 0.0 || fps >= c.hz * 0.88;
                     title = format!("A frame limit holds the game at {fps:.0} FPS");
@@ -399,10 +414,10 @@ fn fps_finding(c: &Ctx) -> Option<Finding> {
                     }
                 }
             }
-            if free > fps * 1.05 && free < 5000.0 {
-                evidence.push(format!("Without the limit about {free:.0} FPS would be possible"));
+            if free > fps * 1.05 {
+                evidence.push(if free > 1000.0 { "Without the limit more than 1000 FPS would be possible".into() } else { format!("Without the limit about {free:.0} FPS would be possible") });
             }
-            evidence.push(format!("The graphics card was {} busy", pct(busy)));
+            evidence.push(card_was(""));
             evidence.extend(c.card_state());
         }
         Limit::Disk => {
