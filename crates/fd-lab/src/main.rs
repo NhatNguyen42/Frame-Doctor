@@ -490,7 +490,7 @@ fn main() {
     match o.mode.as_str() {
         "gpu" => {
             capped = false;
-            loops = o.gpu.max(1500);
+            loops = o.gpu.max(3000);
         }
         "cpu" => {
             capped = false;
@@ -504,10 +504,50 @@ fn main() {
         _ => {}
     }
 
+    // The game in front gets a head start from Windows. This window never comes to the front, so ask for it.
+    if !std::env::args().any(|a| a == "--low") {
+        unsafe { SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS).unwrap() };
+    }
+    // Every card is different: find out how much work makes a frame of the wanted length.
+    let want_ms = if o.gpu == 0 { 12.0 } else { 0.0 };
+    let mut tuned = !(o.mode == "gpu" || o.mode == "spike-gpu") || want_ms == 0.0;
+    let mut heavy = if o.gpu > 0 { o.gpu } else { 30_000 };
+
     // Helper threads for "cpu-all": every frame waits for all of them, like a job system.
     let workers = (o.mode == "cpu-all").then(|| std::thread::available_parallelism().unwrap().get());
 
     let period = Duration::from_secs_f64(1.0 / o.fps);
+    if !tuned {
+        let mut l = 3000u32;
+        for _ in 0..40 {
+            let t = Instant::now();
+            const N: u32 = 6;
+            for _ in 0..N {
+                if let Some(d) = d11.as_mut() {
+                    d.draw(l, 0.0);
+                    d.present(0);
+                }
+                if let Some(d) = d12.as_mut() {
+                    d.draw(l, 0.0);
+                    d.present(0);
+                }
+            }
+            let ms = t.elapsed().as_secs_f64() * 1000.0 / N as f64;
+            pump();
+            if ms > want_ms * 0.85 && ms < want_ms * 1.2 {
+                break;
+            }
+            l = (l as f64 * (want_ms / ms.max(0.05)).clamp(0.3, 3.0)) as u32;
+        }
+        println!("{l} loops make a frame of about {want_ms} ms");
+        if o.mode == "gpu" {
+            loops = l;
+        } else {
+            heavy = l * 7;
+        }
+        tuned = true;
+    }
+    let _ = tuned;
     let start = Instant::now();
     let mut next = Instant::now();
     let mut next_event = start + Duration::from_secs_f64(o.every);
@@ -528,7 +568,7 @@ fn main() {
                     let h = std::thread::spawn(|| std::thread::sleep(Duration::from_millis(80)));
                     h.join().unwrap();
                 }
-                "spike-gpu" => this = if o.gpu > 0 { o.gpu } else { 30_000 },
+                "spike-gpu" => this = heavy,
                 "spike-disk" => file.as_ref().unwrap().read_uncached(),
                 "spike-page" => {
                     let n = cold.as_mut().unwrap().touch(80.0);

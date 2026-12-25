@@ -13,7 +13,7 @@ use windows_sys::Win32::System::Diagnostics::Etw::*;
 use windows_sys::core::GUID;
 
 use super::schema::Ev;
-use crate::util::{set_privilege, wide, win_error};
+use crate::util::{Urgent, set_privilege, wide, win_error};
 
 pub trait Sink: Send + 'static {
     fn event(&mut self, ev: &Ev);
@@ -82,6 +82,7 @@ pub struct Trace<S: Sink> {
 
 impl<S: Sink> Trace<S> {
     pub fn start(cfg: &Config, sink: S) -> Result<Trace<S>, String> {
+        let _hurry = Urgent::now();
         stop_by_name(&cfg.name, cfg.guid);
         if cfg.kernel_flags & EVENT_TRACE_FLAG_PROFILE != 0 {
             set_privilege("SeSystemProfilePrivilege", true);
@@ -122,7 +123,10 @@ impl<S: Sink> Trace<S> {
         let (tx, rx) = std::sync::mpsc::channel();
         let join = std::thread::Builder::new()
             .name("trace".into())
-            .spawn(move || consume(name, sink, events, stop_flag, tx))
+            .spawn(move || {
+                let _hurry = Urgent::now();
+                consume(name, sink, events, stop_flag, tx)
+            })
             .map_err(|e| e.to_string())?;
         trace.join = Some(join);
         match rx.recv() {
@@ -160,6 +164,7 @@ impl<S: Sink> Trace<S> {
 
     /// Ends the trace and gives the sink back.
     pub fn stop(mut self) -> Result<S, String> {
+        let _hurry = Urgent::now();
         self.stop_session();
         match self.join.take() {
             Some(j) => j.join().map_err(|_| "the measuring thread crashed".to_string())?,

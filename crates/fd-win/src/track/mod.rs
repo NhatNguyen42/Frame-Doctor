@@ -66,7 +66,6 @@ struct Rec {
     next_normal: i64,
     seconds: Vec<(i64, Breakdown)>,
     next_second: i64,
-    total: Breakdown,
     runtime: Runtime,
     saw_d3d12: bool,
     udp_in: Vec<i64>,
@@ -160,7 +159,6 @@ impl Tracker {
             next_normal: 0,
             seconds: Vec::new(),
             next_second: t0 + t.freq,
-            total: Breakdown::default(),
             runtime: Runtime::Other,
             saw_d3d12: false,
             udp_in: Vec::new(),
@@ -461,10 +459,7 @@ impl Tracker {
             }
             s.refresh_shares(lo, hi);
             let mut b = s.breakdown(lo, hi, &self.gpu, true);
-            r.total.add(&b);
-            r.total.shorten(40);
-            b.shorten(5);
-            b.files.clear();
+            b.shorten(12);
             let mut l = self.live.lock().unwrap();
             l.second = Some(b.clone());
             l.game_gone = s.game_gone;
@@ -498,10 +493,16 @@ impl Tracker {
         l.programs.sort_by(|a, b| b.fps.total_cmp(&a.fps));
     }
 
-    /// Wraps up a recording once all events are in.
-    pub fn finish(mut self) -> Raw {
+    /// Wraps up a recording once all events are in. What came after `end` is left out: Windows
+    /// needs a moment to close a trace, and that moment is not part of the game.
+    pub fn finish(mut self, end: i64) -> Raw {
         self.collect();
         let (Some(mut r), Some(s)) = (self.rec.take(), self.sched.take()) else { return Raw::default() };
+        let end = end.min(self.now.max(r.t0));
+        let last = (end - r.t0) as f64 / self.freq as f64;
+        r.starts.retain(|x| x.0 <= end);
+        r.seconds.retain(|x| x.0 <= end);
+        r.spikes.retain(|x| x.t <= last);
         let sec = |t: i64| (t - r.t0) as f64 / self.freq as f64;
         let ms = |d: i64| (d as f64 * 1000.0 / self.freq as f64) as f32;
 
@@ -554,23 +555,29 @@ impl Tracker {
             sp.started.truncate(5);
         }
         r.spikes.sort_by(|a, b| a.t.total_cmp(&b.t));
-        s.name_files(&mut r.total);
-        r.total.shorten(20);
+        let mut total = Breakdown::default();
+        for (_, b) in &mut r.seconds {
+            s.name_files(b);
+            total.add(b);
+            b.shorten(5);
+            b.files.truncate(3);
+        }
+        total.shorten(20);
         let named = |v: &[(i64, u32, String)]| -> Vec<(f64, String)> {
-            v.iter().filter(|x| x.0 >= r.t0).map(|x| (sec(x.0), x.2.clone())).collect()
+            v.iter().filter(|x| x.0 >= r.t0 && x.0 <= end).map(|x| (sec(x.0), x.2.clone())).collect()
         };
         Raw {
             t0: r.t0,
-            end: self.now,
+            end,
             seconds: std::mem::take(&mut r.seconds),
             spikes: std::mem::take(&mut r.spikes),
             normal: std::mem::take(&mut r.normal),
-            total: std::mem::take(&mut r.total),
+            total,
             drivers: s.driver_names().map(str::to_string).collect(),
             api: api.into(),
             started: named(&s.started),
             ended: named(&s.ended),
-            udp_in: r.udp_in.iter().filter(|t| **t >= r.t0).map(|t| sec(*t)).collect(),
+            udp_in: r.udp_in.iter().filter(|t| **t >= r.t0 && **t <= end).map(|t| sec(*t)).collect(),
             bytes_in: r.bytes_in,
             bytes_out: r.bytes_out,
             spill: r.spill_at.iter().map(|(t, b)| (sec(*t).max(0.0), *b as f32 / 1_048_576.0)).collect(),

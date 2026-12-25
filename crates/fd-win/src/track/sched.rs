@@ -500,6 +500,7 @@ impl Sched {
 
         // ----- disk -----
         let mut game_io = Vec::new();
+        let mut disk_by: FastMap<u32, i64> = FastMap::default();
         let mut files: FastMap<u64, FileUse> = FastMap::default();
         for d in self.disks.iter().rev().take_while(|d| d.end > lo).filter(|d| d.start < hi) {
             let mb = d.bytes as f32 / 1_048_576.0;
@@ -513,6 +514,7 @@ impl Sched {
                 f.max_ms = f.max_ms.max(self.to_ms(d.end - d.start));
             } else {
                 out.other_disk_mb += mb;
+                *disk_by.entry(d.pid).or_default() += d.bytes as i64;
             }
         }
         for f in &faults {
@@ -570,6 +572,11 @@ impl Sched {
         // ----- who and where -----
         out.others = self.top_shares(&others, if detail { 8 } else { 4 });
         out.gpu_others = self.top_shares(&g_by, 4);
+        out.disk_others = self.top_shares(&disk_by, 4);
+        for d in &mut out.disk_others {
+            // Bytes went in where the helper expects clock ticks.
+            d.ms = (d.ms as f64 / self.ms / 1_048_576.0) as f32;
+        }
         let mut drivers: Vec<DriverUse> = by_driver.into_iter().map(|(n, d)| DriverUse { name: n.to_string(), ..d }).collect();
         drivers.sort_by(|a, b| b.total_ms.total_cmp(&a.total_ms));
         drivers.truncate(if detail { 8 } else { 4 });

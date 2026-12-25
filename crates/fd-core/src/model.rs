@@ -275,6 +275,9 @@ pub struct Breakdown {
     pub others: Vec<Share>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gpu_others: Vec<Share>,
+    /// Other programs' disk use. Megabytes here, not milliseconds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disk_others: Vec<Share>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drivers: Vec<DriverUse>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -335,6 +338,7 @@ impl Breakdown {
         merge_shares(&mut self.modules, &o.modules);
         merge_shares(&mut self.others, &o.others);
         merge_shares(&mut self.gpu_others, &o.gpu_others);
+        merge_shares(&mut self.disk_others, &o.disk_others);
         for d in &o.drivers {
             match self.drivers.iter_mut().find(|x| x.name == d.name) {
                 Some(x) => {
@@ -365,6 +369,7 @@ impl Breakdown {
         self.modules.truncate(n);
         self.others.truncate(n);
         self.gpu_others.truncate(n);
+        self.disk_others.truncate(n);
         self.drivers.truncate(n);
         self.files.truncate(n);
         self.trail.threads.truncate(n);

@@ -71,11 +71,15 @@ fn main() {
             let live = Arc::new(Mutex::new(Live::default()));
             let t0 = util::qpc_now();
             let tr = Trace::start(&providers::full("FrameDoctorDev"), Tracker::record(live.clone(), pid, t0)).expect("start");
+            let ready = Duration::from_secs_f64((util::qpc_now() - t0) as f64 / util::qpc_freq() as f64);
             std::thread::sleep(Duration::from_secs(secs));
             let (lost, events) = (tr.lost(), tr.events());
             let t1 = std::time::Instant::now();
-            let raw = tr.stop().expect("stop").finish();
-            println!("{events} events, lost {lost}, finished in {:?}", t1.elapsed());
+            let end = util::qpc_now();
+            let tracker = tr.stop().expect("stop");
+            let stopped = t1.elapsed();
+            let raw = tracker.finish(end);
+            println!("{events} events, lost {lost}, started in {ready:?}, stopped in {stopped:?}, finished in {:?}", t1.elapsed());
             println!("api {}, {} frames, {} seconds, {} spikes, {} normal samples, size {:?}", raw.api, raw.frames.len(), raw.seconds.len(), raw.spikes.len(), raw.normal.len(), raw.size);
             if let Some(path) = args.get(3) {
                 let mut s = String::from("qpc,ms,present,gpu,shown,latency,mode,sync,tearing,dropped\n");

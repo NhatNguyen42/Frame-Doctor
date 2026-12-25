@@ -160,3 +160,28 @@ pub fn trim_front<T>(q: &mut std::collections::VecDeque<T>, old: impl Fn(&T) -> 
         q.pop_front();
     }
 }
+
+/// Puts the current thread ahead of everything else until dropped. Measuring takes little time but
+/// must not wait: on a PC that is out of processor power, that wait would be part of the result.
+pub struct Urgent(i32);
+
+impl Urgent {
+    pub fn now() -> Urgent {
+        use windows_sys::Win32::System::Threading::*;
+        // SAFETY: acts on the current thread only.
+        unsafe {
+            let t = GetCurrentThread();
+            let old = GetThreadPriority(t);
+            SetThreadPriority(t, THREAD_PRIORITY_TIME_CRITICAL);
+            Urgent(old)
+        }
+    }
+}
+
+impl Drop for Urgent {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Threading::*;
+        // SAFETY: as above.
+        unsafe { SetThreadPriority(GetCurrentThread(), self.0) };
+    }
+}
