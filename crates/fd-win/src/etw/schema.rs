@@ -286,6 +286,26 @@ impl Ev<'_> {
     }
 }
 
+/// The full field list of an event as text, for development.
+pub fn describe(ev: &Ev) -> String {
+    let Some(s) = load_schema(ev) else { return "?".into() };
+    let mut off = Some(0usize);
+    let mut out = Vec::new();
+    for p in &s.props {
+        let size = type_size(p.in_type, ev.ptr_size());
+        out.push(format!("{}@{}:t{}{}", p.name, off.map_or("?".into(), |o| o.to_string()), p.in_type, match p.count {
+            Num::Fixed(1) => String::new(),
+            Num::Fixed(n) => format!("[{n}]"),
+            Num::FromProp(j) => format!("[{}]", s.props.get(j as usize).map_or("?", |p| p.name.as_str())),
+        }));
+        off = match (off, size, p.count) {
+            (Some(o), Some(sz), Num::Fixed(n)) => Some(o + sz * n as usize),
+            _ => None,
+        };
+    }
+    out.join(", ")
+}
+
 fn load_schema(ev: &Ev) -> Option<Schema> {
     let mut size = 0u32;
     // SAFETY: first call asks for the size only.
