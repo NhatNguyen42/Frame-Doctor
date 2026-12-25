@@ -46,6 +46,8 @@ pub enum Cause {
     AntiCheat(String),
     /// Slightly too slow for the screen's rhythm, so VSync held the frame for one more refresh.
     Refresh,
+    /// The picture was finished, but Windows put it on the screen late.
+    Screen,
     /// The game waited for a timer or for itself.
     Pause,
     AltTab,
@@ -307,7 +309,7 @@ pub fn explain(sp: &Spike, n: &Normal, r: &Recording) -> Vec<(Cause, f32)> {
         let step = if hz > 0.0 { 1000.0 / hz } else { 0.0 };
         let vsync = r.frames.partition_point(|f| f.t < sp.t - 1e-4);
         let vsync = r.frames.get(vsync).is_some_and(|f| f.sync >= 1);
-        put(&mut c, if vsync && pause <= step * 1.6 { Cause::Refresh } else { Cause::Pause }, pause);
+        put(&mut c, if sp.screen { Cause::Screen } else if vsync && pause <= step * 1.6 { Cause::Refresh } else { Cause::Pause }, pause);
     }
     let other = more(t.other_ms, nt.other_ms);
     if other > 0.0 {
@@ -340,8 +342,10 @@ pub fn stutters(r: &Recording, play: impl Fn(f64) -> bool) -> Vec<Stutter> {
     let n = Normal::of(r);
     let mut out: Vec<Stutter> = Vec::new();
     let mut last_end = f64::MIN;
+    let hz = screen_hz(r);
     for (i, sp) in r.spikes.iter().enumerate() {
-        if !play(sp.t) {
+        // A screen can only show pictures at its own beat. Missing a single one is no hitch.
+        if !play(sp.t) || (sp.screen && hz > 0.0 && sp.ms - sp.normal_ms < 1300.0 / hz) {
             continue;
         }
         let start = sp.t - sp.ms as f64 / 1000.0;
@@ -475,6 +479,20 @@ pub(crate) mod tests {
         assert!(top(&slow(80.5), &r).1 > 0.9);
         // With the card idle it is the driver's own work.
         assert_eq!(top(&slow(3.0), &r).0, Cause::DriverWork);
+    }
+
+    #[test]
+    fn a_picture_that_comes_late_on_the_screen() {
+        let mut r = rec();
+        r.system.displays.push(DisplayInfo { hz: 60.0, max_hz: 60.0, primary: true, ..Default::default() });
+        let mut s = spike(50.0, |b| b.trail.pause_ms = 48.0);
+        s.screen = true;
+        assert_eq!(top(&s, &r).0, Cause::Screen);
+        r.spikes = vec![s.clone()];
+        assert_eq!(stutters(&r, |_| true).len(), 1);
+        // One missed refresh of a slow screen is no hitch.
+        r.spikes[0].ms = r.spikes[0].normal_ms + 16.7;
+        assert!(stutters(&r, |_| true).is_empty());
     }
 
     #[test]

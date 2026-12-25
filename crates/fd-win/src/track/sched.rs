@@ -464,8 +464,9 @@ impl Sched {
         }
     }
 
-    /// Adds up everything that happened between `lo` and `hi`.
-    pub fn breakdown(&mut self, lo: i64, hi: i64, gpu: &GpuTracker, detail: bool) -> Breakdown {
+    /// Adds up everything that happened between `lo` and `hi`. With `screen`, `hi` is the moment a
+    /// picture appeared, not the moment the game handed a frame over.
+    pub fn breakdown(&mut self, lo: i64, hi: i64, gpu: &GpuTracker, detail: bool, screen: bool) -> Breakdown {
         self.sort_modules();
         let game = self.target;
         let len = hi - lo;
@@ -647,9 +648,9 @@ impl Sched {
         // ----- the trail -----
         let presenter = self.threads.iter().filter(|(_, th)| th.pid == game && th.last_present > lo).max_by_key(|(_, th)| th.last_present);
         if let Some((presenter, th)) = presenter {
-            let end = th.last_present.min(hi);
+            let end = if screen { hi } else { th.last_present.min(hi) };
             let calls = asking.get(presenter).map_or(&[][..], |v| &v[..]);
-            out.trail = self.trail(lo, end, *presenter, &lanes, &waits, &faults, &g_mine, &done, &g_other, &disk, calls, if detail { 12 } else { 6 });
+            out.trail = self.trail(lo, end, screen, *presenter, &lanes, &waits, &faults, &g_mine, &done, &g_other, &disk, calls, if detail { 12 } else { 6 });
         }
 
         // ----- who and where -----
@@ -734,6 +735,7 @@ impl Sched {
         &self,
         lo: i64,
         hi: i64,
+        screen: bool,
         presenter: u32,
         runs: &FastMap<u32, Vec<(i64, i64)>>,
         waits: &[Wait],
@@ -777,6 +779,7 @@ impl Sched {
         let segs = Input {
             lo,
             hi,
+            screen,
             presenter,
             runs,
             waits: &by_thread,
@@ -961,7 +964,7 @@ mod tests {
         }
         fn frame(&mut self, from: f64, to: f64) -> Breakdown {
             self.s.note_present(MAIN, self.at(to));
-            self.s.breakdown(self.at(from), self.at(to), &self.g, true)
+            self.s.breakdown(self.at(from), self.at(to), &self.g, true, false)
         }
     }
 

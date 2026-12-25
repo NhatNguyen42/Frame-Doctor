@@ -58,6 +58,8 @@ struct Late {
     to: i64,
     /// For a slow frame: when it ended in seconds, its length, and the usual length.
     spike: Option<(f64, f32, f32)>,
+    /// It is about pictures appearing on the screen, not about frames being handed over.
+    screen: bool,
 }
 
 /// Everything collected for the game being recorded.
@@ -71,6 +73,9 @@ struct Rec {
     main: u64,
     last: i64,
     pace: Pace,
+    /// The same for pictures appearing on the screen.
+    shown: i64,
+    shown_pace: Pace,
     done: FastMap<i64, Present>,
     /// Frames to be looked at closely as soon as everything about them is known.
     late: VecDeque<Late>,
@@ -167,6 +172,8 @@ impl Tracker {
             main: 0,
             last: 0,
             pace: Pace::default(),
+            shown: 0,
+            shown_pace: Pace::default(),
             done: FastMap::default(),
             late: VecDeque::new(),
             spikes: Vec::new(),
@@ -398,6 +405,16 @@ impl Tracker {
                 if p.dest.0 > 0 {
                     self.size = p.dest;
                 }
+                if !p.lost && p.shown > r.shown && p.swapchain == r.main {
+                    let from = std::mem::replace(&mut r.shown, p.shown);
+                    let ms = ((p.shown - from) as f64 * 1000.0 / self.freq as f64) as f32;
+                    if from > r.t0
+                        && let Some(normal) = r.shown_pace.push(ms)
+                    {
+                        let at = (p.shown - r.t0) as f64 / self.freq as f64;
+                        r.late.push_back(Late { from, to: p.shown, spike: Some((at, ms, normal)), screen: true });
+                    }
+                }
                 r.done.insert(p.start, p);
             }
         }
@@ -451,11 +468,11 @@ impl Tracker {
             }
         }
         if let Some(normal) = found {
-            r.late.push_back(Late { from: prev, to: t, spike: Some((at, ms, normal)) });
+            r.late.push_back(Late { from: prev, to: t, spike: Some((at, ms, normal)), screen: false });
         } else if t >= r.next_normal && r.normal.len() < MAX_NORMAL {
             let normal = r.pace.normal();
             if normal > 0.0 && (ms - normal).abs() < normal * 0.2 {
-                r.late.push_back(Late { from: prev, to: t, spike: None });
+                r.late.push_back(Late { from: prev, to: t, spike: None, screen: false });
                 r.next_normal = t + self.freq / 2;
             }
         }
@@ -467,7 +484,7 @@ impl Tracker {
         let (Some(r), Some(s)) = (self.rec.as_mut(), self.sched.as_mut()) else { return };
         while let Some(l) = r.late.pop_front_if(|l| now > l.to.saturating_add(self.freq / 400)) {
             let Some((at, ms, normal)) = l.spike else {
-                r.normal.push(s.breakdown(l.from, l.to, &self.gpu, false));
+                r.normal.push(s.breakdown(l.from, l.to, &self.gpu, false, false));
                 continue;
             };
             // When there are very many, the big ones are worth more than the small ones.
@@ -475,11 +492,11 @@ impl Tracker {
             let smallest = if full { r.spikes.iter().enumerate().min_by(|a, b| a.1.ms.total_cmp(&b.1.ms)).map(|(i, s)| (i, s.ms)) } else { None };
             if smallest.is_none_or(|(_, m)| ms > m) {
                 let lo = l.from.max(l.to - (KEEP_SECONDS * self.freq as f64) as i64);
-                let b = s.breakdown(lo, l.to, &self.gpu, true);
+                let b = s.breakdown(lo, l.to, &self.gpu, true, l.screen);
                 if let Some((i, _)) = smallest {
                     r.spikes.swap_remove(i);
                 }
-                r.spikes.push(Spike { t: at, ms, normal_ms: normal, b, ..Default::default() });
+                r.spikes.push(Spike { t: at, ms, normal_ms: normal, b, screen: l.screen, ..Default::default() });
             }
         }
     }
@@ -494,7 +511,7 @@ impl Tracker {
                 r.next_second = t + self.freq;
             }
             s.refresh_shares(lo, hi);
-            let mut b = s.breakdown(lo, hi, &self.gpu, true);
+            let mut b = s.breakdown(lo, hi, &self.gpu, true, false);
             b.shorten(12);
             let mut l = self.live.lock().unwrap();
             l.second = Some(b.clone());
@@ -597,6 +614,9 @@ impl Tracker {
             sp.started.dedup();
             sp.started.truncate(5);
         }
+        // A frame that was handed over late also shows up late. That is one hitch, not two.
+        let own: Vec<(f64, f64)> = r.spikes.iter().filter(|s| !s.screen).map(|s| (s.t - s.ms as f64 / 1000.0, s.t)).collect();
+        r.spikes.retain(|s| !s.screen || !own.iter().any(|o| o.0 < s.t + 0.1 && o.1 > s.t - s.ms as f64 / 1000.0 - 0.1));
         r.spikes.sort_by(|a, b| a.t.total_cmp(&b.t));
         let mut total = Breakdown::default();
         for (_, b) in &mut r.seconds {

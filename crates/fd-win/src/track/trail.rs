@@ -89,6 +89,8 @@ pub struct Seg {
 pub struct Input<'a> {
     pub lo: i64,
     pub hi: i64,
+    /// `hi` is the moment a picture appeared on the screen, not the moment it was handed over.
+    pub screen: bool,
     /// The thread that hands frames over.
     pub presenter: u32,
     /// For every thread of the game, when it ran, oldest first.
@@ -193,6 +195,15 @@ impl Input<'_> {
             }
             from
         };
+        if self.screen {
+            // The screen waits for the card, and the card for the game.
+            let done = self.finished(t).unwrap_or(self.lo).min(t);
+            t = push(done, t, Kind::Pause);
+            if let Some(s) = self.gpu.at(t, self.slack) {
+                t = push(s.0, t, Kind::Gpu);
+            }
+            tid = self.anyone_running(t, 0).unwrap_or(self.presenter);
+        }
         for _ in 0..100_000 {
             if t <= self.lo {
                 break;
@@ -302,6 +313,7 @@ mod tests {
         gpu_other: Vec<(i64, i64)>,
         disk: Vec<(i64, i64)>,
         asking: Vec<(i64, i64)>,
+        screen: bool,
     }
 
     impl Scene {
@@ -320,6 +332,7 @@ mod tests {
             Input {
                 lo: 0,
                 hi,
+                screen: self.screen,
                 presenter: MAIN,
                 runs: &self.runs,
                 waits: &self.waits,
@@ -425,6 +438,15 @@ mod tests {
                 [(0, 8, Kind::Run(MAIN)), (8, 75, Kind::Gpu), (75, 90, Kind::Pause), (90, 100, Kind::Run(MAIN))]
             );
         }
+    }
+
+    #[test]
+    fn a_late_picture_leads_back_through_the_card() {
+        // The game has long moved on when the screen gets the picture at 100.
+        let mut s = Scene::default().run(MAIN, 0, 12).wait(MAIN, 12, 50, 50, 0).run(MAIN, 50, 100);
+        s.screen = true;
+        s.gpu.push((10, 95));
+        assert_eq!(s.walk(100, Source::Timer), [(0, 10, Kind::Run(MAIN)), (10, 95, Kind::Gpu), (95, 100, Kind::Pause)]);
     }
 
     #[test]

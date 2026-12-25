@@ -487,6 +487,9 @@ pub struct Spike {
     /// Who the graphics card worked for around that time. Covers a little more than the frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<CardUse>,
+    /// The game handed its frames over in time, but the screen got a new picture this late.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub screen: bool,
     /// Programs that started just before or during it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub started: Vec<String>,

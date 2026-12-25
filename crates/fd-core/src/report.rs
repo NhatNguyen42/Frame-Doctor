@@ -705,6 +705,13 @@ fn stutter_finding(c: &Ctx, g: &Group, list: &[Stutter]) -> Finding {
             fixes.push(fix("Or lower the settings a little, so that every frame is ready in time."));
             ("Frames just miss the screen's refresh".into(), format!("{} a frame was ready slightly too late. With VSync on it then waits for the next refresh, which doubles its length.", capital(&n)))
         }
+        Cause::Screen => {
+            id = "stutter-screen".into();
+            sev = sev.min(Severity::Medium);
+            fixes.push(fix("Use the game's fullscreen mode, so that Windows does not have to mix it with other windows."));
+            fixes.push(fix("Close or minimise other windows that show video or animations, also on a second screen."));
+            ("Finished pictures reach the screen late".into(), format!("{} the game and the graphics card were done in time, but Windows showed the picture later than usual.", capital(&n)))
+        }
         Cause::Pause => {
             id = "stutter-pause".into();
             sev = sev.min(Severity::Medium);
@@ -732,6 +739,10 @@ fn stutter_finding(c: &Ctx, g: &Group, list: &[Stutter]) -> Finding {
     }
     if g.sure < 0.6 && !matches!(g.cause, Cause::Unknown | Cause::AltTab) {
         evidence.push(format!("This explains {} of the delay; other things added to it", pct(g.sure)));
+    }
+    let mut mine = list.iter().filter(|s| *s.cause() == g.cause).filter_map(|s| r.spikes.get(s.spike)).peekable();
+    if mine.peek().is_some() && mine.all(|s| s.screen) {
+        evidence.push("The game sent its frames in time, so an FPS counter hardly shows this. You see it on the screen".into());
     }
     // One short hitch is worth a line, but not an alarm.
     if g.count == 1 && g.worst_ms < 100.0 {
@@ -1225,6 +1236,7 @@ fn cause_words(c: &Cause) -> String {
         Cause::Overlay(o) => format!("because of {}", the(o)),
         Cause::AntiCheat(o) => format!("because of {o}"),
         Cause::Refresh => "because frames just missed the screen's refresh".into(),
+        Cause::Screen => "because Windows showed finished pictures late".into(),
         Cause::Pause => "because the game paused itself".into(),
         Cause::AltTab => "from switching windows".into(),
         Cause::Unknown => "without a clear cause".into(),
@@ -1249,6 +1261,7 @@ pub fn cause_label(c: &Cause) -> String {
         Cause::Driver(d) => d.clone(),
         Cause::Overlay(o) | Cause::AntiCheat(o) => o.clone(),
         Cause::Refresh => "Missed refresh".into(),
+        Cause::Screen => "Shown late".into(),
         Cause::Pause => "Game paused itself".into(),
         Cause::AltTab => "Switched windows".into(),
         Cause::Unknown => "Unclear".into(),
