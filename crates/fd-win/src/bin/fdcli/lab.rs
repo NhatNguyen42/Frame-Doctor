@@ -107,15 +107,18 @@ fn judge(s: &Scene, r: &Report) -> bool {
 }
 
 /// "Without it the game could reach about 120 FPS": the same game with and without another program
-/// on the graphics card. Its load is fixed here, not chosen to fit the card.
-pub fn promise() {
+/// on the graphics card, and with and without a frame limit. Its load is fixed here, not chosen to
+/// fit the card.
+pub fn promise(only: Option<&str>) {
     let dir = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
     let (lab, guest) = (dir.join("fd-lab.exe"), dir.join("fd-guest.exe"));
     std::fs::copy(&lab, &guest).unwrap();
     let system = fd_win::system::read();
-    let record = |game: &str, other: Option<&str>| {
+    let save = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../recordings/promise");
+    std::fs::create_dir_all(&save).unwrap();
+    let record = |args: &str, other: Option<&str>| {
         let other = other.map(|a| start(&guest, a, 12.0));
-        let (game, pid) = start(&lab, game, 12.0);
+        let (game, pid) = start(&lab, args, 12.0);
         std::thread::sleep(Duration::from_millis(1800));
         let rec = fd_win::recorder::Recorder::start("FrameDoctorLab", pid, false).expect("start");
         while rec.seconds() < 5.0 {
@@ -123,13 +126,21 @@ pub fn promise() {
         }
         let r = rec.stop(&system).expect("stop");
         drop((game, other));
+        std::fs::write(save.join(format!("{}.json", args.replace(' ', ""))), serde_json::to_string(&r).unwrap()).unwrap();
         r
     };
-    for (game, other) in [
+    let limits = [("cap --gpu 6000", "gpu --gpu 6000"), ("cap --gpu 12000", "gpu --gpu 12000"), ("cap --cpu 8", "cpu --cpu 8"), ("cap --fps 60 --cpu 11", "cpu --cpu 11")];
+    for (held, free) in limits.iter().filter(|_| only != Some("guest")) {
+        let (a, b) = (diagnose(&record(held, None)), diagnose(&record(free, None)));
+        let l = &a.limits;
+        println!("{held}: {:.0} FPS, the card could reach {:.0}, the processor {:.0}. Without the limit {:.0} FPS", a.stats.fps, l.gpu_fps, l.cpu_fps, b.stats.fps);
+    }
+    let guests = [
         ("gpu --gpu 16000", "gpu --at 1330 --gpu 16000"),
         ("gpu --gpu 8000", "cap --at 1330 --fps 60 --gpu 16000"),
         ("gpu --gpu 20000", "cap --at 1330 --fps 60 --gpu 8000"),
-    ] {
+    ];
+    for (game, other) in guests.into_iter().filter(|_| only != Some("limit")) {
         let (shared, alone) = (record(game, Some(other)), record(game, None));
         let (a, b) = (diagnose(&shared), diagnose(&alone));
         let text = a.findings.iter().find(|f| f.id == "gpu-shared").map_or("nobody else on the card", |f| &f.text);

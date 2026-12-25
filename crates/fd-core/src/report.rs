@@ -364,6 +364,12 @@ fn fps_finding(c: &Ctx) -> Option<Finding> {
                     title = "The game is as fast as your screen".to_string();
                     text = format!("VSync holds it at {fps:.0} FPS, the most your screen can show. The graphics card and the processor both have time to spare.");
                 }
+                CapKind::Screen => {
+                    title = "The game is as fast as your screen".to_string();
+                    text = format!(
+                        "It runs at {fps:.0} FPS, the most your screen can show. The graphics card and the processor both have time to spare. The game did not ask for VSync itself: it is turned on in the graphics driver, or Windows does it because the game runs in a window."
+                    );
+                }
                 CapKind::VariableRefresh => {
                     title = "The game is held just under your screen's limit".to_string();
                     text = format!(
@@ -422,7 +428,7 @@ fn fps_finding(c: &Ctx) -> Option<Finding> {
                 }
             }
             if free > fps * 1.05 {
-                evidence.push(if free > 1000.0 { "Without the limit more than 1000 FPS would be possible".into() } else { format!("Without the limit about {free:.0} FPS would be possible") });
+                evidence.push(format!("Without the limit {} would be possible", l.reach(free)));
             }
             evidence.push(card_was(""));
             evidence.extend(c.card_state());
@@ -1217,7 +1223,11 @@ fn summary(c: &Ctx, list: &[Stutter], groups: &[Group]) -> String {
             Limit::Gpu => "The graphics card sets the pace. ".to_string(),
             Limit::Cpu | Limit::CpuAll => "The processor sets the pace. ".to_string(),
             Limit::Background => "Other programs hold the game back. ".to_string(),
-            Limit::Cap => format!("A limit holds it at {:.0} FPS. ", c.limits.cap.map_or(s.fps, |c| c.fps)),
+            Limit::Cap => match c.limits.cap {
+                Some(x) if x.kind == CapKind::Limiter => format!("A limit holds it at {:.0} FPS. ", x.fps),
+                Some(x) if x.kind == CapKind::VariableRefresh => format!("It is held at {:.0} FPS, just under what your screen can show. ", x.fps),
+                _ => "Your screen sets the pace. ".to_string(),
+            },
             Limit::Disk => "The disk holds the game back. ".to_string(),
             Limit::Memory => "Too little RAM holds the game back. ".to_string(),
             Limit::Waiting => String::new(),

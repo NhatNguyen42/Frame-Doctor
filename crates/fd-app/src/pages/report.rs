@@ -371,13 +371,14 @@ fn pace(o: &Open, ui: &mut Ui) {
             Some(Limit::Gpu) if l.cpu_fps > l.gpu_fps * 1.1 => format!("The processor alone could reach {}, so a lighter picture would make the game faster.", reach(l.cpu_fps)),
             Some(Limit::Cpu | Limit::CpuAll) if l.gpu_fps > l.cpu_fps * 1.1 => format!("The graphics card alone could reach {}. Lower picture settings would hardly help here.", reach(l.gpu_fps)),
             Some(Limit::Cap) => match l.cap.map(|c| c.kind) {
-                Some(CapKind::VSync | CapKind::VSyncOther) => "The game waits for your screen. That is fine as long as the FPS are high enough for you.".into(),
+                Some(CapKind::VSync | CapKind::VSyncOther | CapKind::Screen) => "The game waits for your screen. That is fine as long as the FPS are high enough for you.".into(),
                 Some(CapKind::VSyncStep(_)) => "The game waits for your screen, but skips refreshes because frames are slightly too slow for it.".into(),
                 Some(CapKind::VariableRefresh) => "The limit sits just below what your screen can show. That is on purpose and good.".into(),
                 _ if l.gpu_fps > 0.0 => {
                     let free = if l.cpu_fps > 0.0 { l.gpu_fps.min(l.cpu_fps) } else { l.gpu_fps };
-                    if free > l.cap.map_or(0.0, |c| c.fps) * 1.15 {
-                        format!("Without the limit your PC could reach about {free:.0} FPS.")
+                    let busy = l.cpu_fps > 0.0 && l.cpu_fps <= l.gpu_fps;
+                    if free > l.cap.map_or(0.0, |c| c.fps) * if busy { 1.03 } else { 1.15 } {
+                        format!("Without the limit your PC could reach {}.", l.reach(free))
                     } else {
                         "The limit is close to what your PC can do, so it hardly holds the game back.".into()
                     }

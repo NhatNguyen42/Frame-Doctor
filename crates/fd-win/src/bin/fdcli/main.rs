@@ -172,7 +172,7 @@ fn main() {
         }
         // Checks the answers against problems made on purpose.
         Some("lab") => lab::run(&args[1..]),
-        Some("promise") => lab::promise(),
+        Some("promise") => lab::promise(args.get(1).map(String::as_str)),
         // The same for a saved recording.
         Some("read") => {
             let r: Recording = serde_json::from_str(&std::fs::read_to_string(&args[1]).unwrap()).unwrap();

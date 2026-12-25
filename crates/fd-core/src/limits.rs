@@ -57,6 +57,9 @@ pub enum CapKind {
     VSyncStep(u32),
     /// VSync, with the screen refreshing at some other pace, for example that of another window.
     VSyncOther,
+    /// The screen's full rate, although the game did not ask for VSync: the graphics driver does, or
+    /// Windows shows the pictures of a game in a window one after the other.
+    Screen,
     /// Just under the refresh rate, as NVIDIA Reflex and similar do for G-SYNC and FreeSync.
     VariableRefresh,
     /// A limiter: in the game, in the driver, or a tool.
@@ -78,6 +81,9 @@ pub struct Limits {
     /// What the graphics card and the processor could each reach without the other. 0 = unknown.
     pub gpu_fps: f32,
     pub cpu_fps: f32,
+    /// The card had so little to do that it lowered its clock. It can do more than `gpu_fps`.
+    #[serde(default)]
+    pub card_rested: bool,
 }
 
 impl Limits {
@@ -86,6 +92,18 @@ impl Limits {
     }
     pub fn share(&self, l: Limit) -> f32 {
         self.shares.iter().find(|s| s.0 == l).map_or(0.0, |s| s.1)
+    }
+    /// The frame rate the PC could reach if nothing held the game back, in words. Far above what any
+    /// screen shows, the exact number means nothing. And some limits count the time in a loop, which
+    /// looks like work of the processor: it can do at least that much. So can a card that rested.
+    pub fn reach(&self, fps: f32) -> String {
+        if fps > 1000.0 {
+            "more than 1000 FPS".into()
+        } else if self.card_rested || (self.cpu_fps > 0.0 && fps >= self.cpu_fps) {
+            format!("at least {fps:.0} FPS")
+        } else {
+            format!("about {fps:.0} FPS")
+        }
     }
 }
 
@@ -151,12 +169,65 @@ fn name_cap(fps: f32, hz: f32, vsync: f32) -> CapKind {
         if fps >= r * 0.985 && fps < hz * 0.995 {
             return CapKind::VariableRefresh;
         }
+        if vsync <= 0.5 && at_screen_rate(fps, hz) {
+            return CapKind::Screen;
+        }
     }
     if vsync > 0.5 { CapKind::VSyncOther } else { CapKind::Limiter }
 }
 
-/// The verdict for one second. `clock` is how fast the graphics card ran, 1 being its best.
-fn judge(s: &Second, frames: &[Frame], threads: f32, hz: f32, clock: f32) -> Option<Limit> {
+fn at_screen_rate(fps: f32, hz: f32) -> bool {
+    hz > 0.0 && (fps / hz - 1.0).abs() < 0.015
+}
+
+/// Some graphics drivers do not sleep while a picture cannot be handed over yet. They stay in the
+/// "show this" call and keep asking, which looks like work.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Asking {
+    /// Share of the time the game spent in that call.
+    held: f32,
+    /// How much of its running time was such a loop, 0 to 1.
+    part: f32,
+}
+
+fn asking(b: &Breakdown, frames: &[Frame]) -> Asking {
+    let all: f32 = frames.iter().map(|f| f.ms).sum();
+    let held = frames.iter().map(|f| f.present_ms.min(f.ms)).sum::<f32>() / all.max(0.1);
+    let (mut windows, mut driver, mut own) = (0.0, 0.0, 0.0);
+    for m in if b.trail.modules.is_empty() { &b.modules } else { &b.trail.modules } {
+        match module(&m.name) {
+            Some(ModuleRole::Windows) => windows += m.ms,
+            Some(ModuleRole::GraphicsDriver) => driver += m.ms,
+            None if m.name.ends_with(".sys") => windows += m.ms,
+            _ => own += m.ms,
+        }
+    }
+    // The loop asks Windows most of the time. A driver that is really at work stays in its own code.
+    let part = if held >= 0.25 && windows > 0.0 && windows >= driver { (windows + driver) / (windows + driver + own) } else { 0.0 };
+    Asking { held, part }
+}
+
+/// The game's busiest thread, without the time it only kept asking.
+fn busiest(b: &Breakdown, a: Asking) -> f32 {
+    let own = |run: f32| run - (run * a.part).min(a.held * b.len_ms);
+    if a.part <= 0.0 {
+        return b.top_thread_ms;
+    }
+    let Some(who) = b.trail.threads.first().filter(|_| !b.threads.is_empty()) else { return own(b.top_thread_ms) };
+    let asks = |t: &ThreadUse| if t.name.is_empty() { who.name == format!("thread {}", t.tid) } else { who.name == t.name };
+    b.threads.iter().map(|t| if asks(t) { own(t.run_ms) } else { t.run_ms }).fold(0.0, f32::max).min(b.top_thread_ms)
+}
+
+/// No work takes the same time to a hundredth of a millisecond, frame after frame. A limiter that
+/// watches the clock in a loop does.
+fn by_the_clock(ms: &[f32]) -> bool {
+    let mid = median(ms);
+    ms.iter().filter(|x| (**x - mid).abs() < 0.01).count() as f32 >= ms.len() as f32 * 0.7
+}
+
+/// The verdict for one second. `clock` is how fast the graphics card ran, 1 being its best. With
+/// `at_screen` the game made just as many pictures as the screen can show.
+fn judge(s: &Second, frames: &[Frame], threads: f32, hz: f32, clock: f32, at_screen: bool) -> Option<Limit> {
     let b = &s.b;
     if frames.len() < 5 || b.len_ms <= 0.0 {
         return None;
@@ -186,7 +257,19 @@ fn judge(s: &Second, frames: &[Frame], threads: f32, hz: f32, clock: f32) -> Opt
         });
     }
     let f = |x: f32| t.frac(x);
-    let (pause, run) = (f(t.pause_ms), f(t.run_ms));
+    let a = asking(b, frames);
+    let asked = (f(t.run_ms) * a.part).min(a.held);
+    let run = f(t.run_ms) - asked;
+    let (mut pause, mut on_card, mut unclear) = (f(t.pause_ms), f(t.gpu_ms + t.gpu_other_ms), 0.0);
+    // What was it asking for? At the screen's own rate or a fixed one it is held back on purpose. And
+    // if the card was busy all that time, it was the card.
+    if at_screen || (pin.share >= 0.7 && pin.faster < 0.1) {
+        pause += asked;
+    } else if a.held <= card + 0.05 {
+        on_card += asked;
+    } else {
+        unclear = asked;
+    }
     // Work for the card without a break: nothing else can be the limit. Only a card that has slowed
     // itself down because a frame limit leaves it time looks the same.
     let relaxed = clock < 0.6 && pause >= 0.1 && pin.share >= 0.7 && pin.faster < 0.1;
@@ -198,11 +281,15 @@ fn judge(s: &Second, frames: &[Frame], threads: f32, hz: f32, clock: f32) -> Opt
     if !relaxed && (card >= 0.95 || filled || (card >= 0.88 && pin.share < 0.5)) {
         return Some(Limit::Gpu);
     }
-    if pause >= 0.35 || (pause >= 0.06 && pin.share >= 0.5 && pin.faster < 0.2) {
+    if pause >= 0.35 || (pause >= 0.06 && pin.share >= 0.5 && pin.faster < 0.2) || by_the_clock(&ms) {
         return Some(Limit::Cap);
     }
-    if f(t.gpu_ms + t.gpu_other_ms) >= 0.55 {
+    if on_card >= 0.55 {
         return Some(Limit::Gpu);
+    }
+    // The one that hands the pictures over waits for another thread of the game that never rests.
+    if asked >= 0.3 && b.frac(busiest(b, a)) >= 0.75 {
+        return Some(Limit::Cpu);
     }
     // Some limiters never rest: they count the time in a loop, which looks like work.
     let limiter: f32 = t.modules.iter().filter(|m| matches!(module(&m.name), Some(ModuleRole::Limiter(_)))).map(|m| m.ms).sum();
@@ -222,10 +309,25 @@ fn judge(s: &Second, frames: &[Frame], threads: f32, hz: f32, clock: f32) -> Opt
     if run + f(t.starved_ms) >= 0.5 {
         return Some(if full && game >= 0.6 { Limit::CpuAll } else { Limit::Cpu });
     }
-    if f(t.gpu_ms + t.gpu_other_ms) >= run.max(pause) {
+    if on_card >= run.max(pause) {
         return Some(Limit::Gpu);
     }
-    Some(if run >= f(t.other_ms + t.unknown_ms) { Limit::Cpu } else { Limit::Waiting })
+    Some(if run >= f(t.other_ms + t.unknown_ms) + unclear { Limit::Cpu } else { Limit::Waiting })
+}
+
+/// Seconds in which the game made just as many pictures as the screen can show. A single second is
+/// too short to tell: without VSync the frames are uneven, only their number is exact.
+fn at_screen(r: &Recording, hz: f32) -> Vec<bool> {
+    let mut at = 0;
+    let mut sums: Vec<(f32, f32)> = Vec::new();
+    for s in &r.timeline {
+        let from = at;
+        at += r.frames[from..].partition_point(|f| f.t <= s.t);
+        sums.push(((at - from) as f32, r.frames[from..at].iter().map(|f| f.ms).sum()));
+    }
+    let fps = |v: &[(f32, f32)]| v.iter().map(|x| x.0).sum::<f32>() * 1000.0 / v.iter().map(|x| x.1).sum::<f32>().max(0.1);
+    let near = |i: usize| at_screen_rate(fps(&sums[i.saturating_sub(2)..(i + 3).min(sums.len())]), hz);
+    (0..sums.len()).map(|i| hz > 0.0 && (fps(&sums[i..=i]) / hz - 1.0).abs() < 0.05 && near(i)).collect()
 }
 
 /// The screen the game was on, or most likely was on.
@@ -248,6 +350,8 @@ pub fn limits(r: &Recording, counts: &[bool]) -> Limits {
     let mut vsync = (0u32, 0u32);
     let top_clock = r.game.gpu.and_then(|i| r.system.gpus.get(i)).map_or(0.0, |g| g.max_core_mhz);
     let (mut gpu_time, mut cpu_time) = ((0.0f32, 0u32), (0.0f32, 0u32));
+    let near = at_screen(r, hz);
+    let mut clocks = Vec::new();
     for (i, s) in r.timeline.iter().enumerate() {
         let from = at;
         while at < r.frames.len() && r.frames[at].t <= s.t {
@@ -257,7 +361,7 @@ pub fn limits(r: &Recording, counts: &[bool]) -> Limits {
         let play = counts.get(i).copied().unwrap_or(true);
         let clock = r.game.gpu.and_then(|i| s.gpus.get(i)).map_or(0.0, |g| g.core_mhz);
         let clock = if clock > 0.0 && top_clock > 0.0 { clock / top_clock } else { 1.0 };
-        let limit = if play { judge(s, frames, threads, hz, clock) } else { None };
+        let limit = if play { judge(s, frames, threads, hz, clock, near[i]) } else { None };
         let fps = if s.b.len_ms > 0.0 { frames.len() as f32 * 1000.0 / s.b.len_ms } else { 0.0 };
         out.moments.push(Moment { t: s.t, fps, limit });
         let n = frames.len() as u32;
@@ -265,16 +369,17 @@ pub fn limits(r: &Recording, counts: &[bool]) -> Limits {
             // What stood in line behind other programs is not time the game's frames need.
             let need = s.card.as_ref().filter(|c| c.game_ms > 0.0 && c.len_ms > 0.0).map_or(f32::MAX, |c| c.frac(c.game_ms) * s.b.len_ms);
             gpu_time = (gpu_time.0 + s.b.gpu_ms.min(need), gpu_time.1 + n);
+            clocks.push(clock);
         }
         match limit {
             Some(Limit::Cap) => {
                 capped.extend(frames.iter().map(|f| f.ms));
                 vsync = (vsync.0 + frames.iter().filter(|f| f.sync >= 1).count() as u32, vsync.1 + n);
-                cpu_time = (cpu_time.0 + s.b.top_thread_ms, cpu_time.1 + n);
             }
-            Some(_) => cpu_time = (cpu_time.0 + s.b.top_thread_ms, cpu_time.1 + n),
-            None => {}
+            Some(_) => {}
+            None => continue,
         }
+        cpu_time = (cpu_time.0 + busiest(&s.b, asking(&s.b, frames)), cpu_time.1 + n);
     }
     smooth(&mut out.moments);
 
@@ -292,12 +397,17 @@ pub fn limits(r: &Recording, counts: &[bool]) -> Limits {
     let per = |t: (f32, u32)| if t.0 > 0.0 { t.1 as f32 * 1000.0 / t.0 } else { 0.0 };
     out.gpu_fps = per(gpu_time);
     out.cpu_fps = per(cpu_time);
+    out.card_rested = !clocks.is_empty() && mean(clocks.iter().copied()) < 0.75 && out.share(Limit::Gpu) < 0.3;
     if !capped.is_empty() && out.share(Limit::Cap) > 0.1 {
         let p = pinned(&capped);
         // Limiters often alternate a little; the average over the pinned frames is exact.
         let near: Vec<f32> = capped.iter().copied().filter(|m| (*m / p.ms - 1.0).abs() < 0.25).collect();
-        let fps = 1000.0 / mean(near.iter().copied()).max(0.01);
-        out.cap = Some(Cap { fps, kind: name_cap(fps, hz, vsync.0 as f32 / vsync.1.max(1) as f32) });
+        let vsync = vsync.0 as f32 / vsync.1.max(1) as f32;
+        // Without VSync the game does not notice when the screen takes a picture. Its frames are
+        // uneven then, only their number is exact.
+        let whole = 1000.0 / mean(capped.iter().copied()).max(0.01);
+        let fps = if vsync <= 0.5 && at_screen_rate(whole, hz) { whole } else { 1000.0 / mean(near.iter().copied()).max(0.01) };
+        out.cap = Some(Cap { fps, kind: name_cap(fps, hz, vsync) });
     }
     out
 }
@@ -436,9 +546,12 @@ pub(crate) mod tests {
                 s
             })
             .collect();
-        assert_eq!(limits(&r, &[true; 10]).main(), Some(Limit::Cap));
+        let l = limits(&r, &[true; 10]);
+        assert_eq!((l.main(), l.card_rested), (Some(Limit::Cap), true));
+        assert!(l.reach(l.gpu_fps).starts_with("at least "), "{}", l.reach(l.gpu_fps));
         r.timeline.iter_mut().for_each(|s| s.gpus[0].core_mhz = 2600.0);
-        assert_eq!(limits(&r, &[true; 10]).main(), Some(Limit::Gpu));
+        let l = limits(&r, &[true; 10]);
+        assert_eq!((l.main(), l.card_rested), (Some(Limit::Gpu), false));
     }
 
     #[test]
@@ -463,6 +576,15 @@ pub(crate) mod tests {
             b.trail.run_ms = 990.0;
         });
         assert_eq!(l.main(), Some(Limit::Cpu));
+        // But nothing is that exact except a loop that watches the clock.
+        let l = run(120.0, 0.0002, 240.0, 0, |b| {
+            b.gpu_ms = 300.0;
+            b.top_thread_ms = 940.0;
+            b.trail.run_ms = 940.0;
+            b.trail.pause_ms = 50.0;
+        });
+        assert_eq!((l.main(), l.cap.map(|c| c.fps.round())), (Some(Limit::Cap), Some(120.0)));
+        assert_eq!(l.reach(l.cpu_fps), "at least 128 FPS");
     }
 
     #[test]
@@ -489,6 +611,57 @@ pub(crate) mod tests {
             b.trail.modules.push(Share { name: "RTSSHooks64.dll".into(), ms: 400.0 });
         });
         assert_eq!(l.main(), Some(Limit::Cap));
+    }
+
+    #[test]
+    fn a_driver_that_keeps_asking_does_no_work() {
+        let share = |name: &str, ms: f32| Share { name: name.into(), ms };
+        let run = |fps: f32, jitter: f32, held: f32, card: f32, modules: &[(&str, f32)], worker: f32| {
+            let mut r = Recording::default();
+            r.system.threads = 16;
+            r.system.displays.push(DisplayInfo { hz: 240.0, max_hz: 240.0, primary: true, ..Default::default() });
+            let (mut t, mut i) = (0.0f64, 0u32);
+            while t < 5.0 {
+                let ms = 1000.0 / fps * (1.0 + jitter * (((i * 7919) % 101) as f32 / 50.0 - 1.0));
+                t += ms as f64 / 1000.0;
+                r.frames.push(Frame { t, ms, present_ms: ms * held, ..Default::default() });
+                i += 1;
+            }
+            r.timeline = (1..=5)
+                .map(|s| {
+                    second(s as f64, |b| {
+                        b.gpu_ms = card;
+                        b.top_thread_ms = 800.0_f32.max(worker);
+                        b.threads = vec![ThreadUse { name: "main".into(), run_ms: 800.0, ..Default::default() }, ThreadUse { tid: 7, run_ms: worker, ..Default::default() }];
+                        b.trail.run_ms = 620.0;
+                        b.trail.gpu_ms = 180.0;
+                        b.trail.pause_ms = 190.0;
+                        b.trail.threads = vec![share("main", 600.0), share("thread 7", 20.0)];
+                        b.trail.modules = modules.iter().map(|m| share(m.0, m.1)).collect();
+                    })
+                })
+                .collect();
+            limits(&r, &[true; 5])
+        };
+        let loops = [("ntdll.dll", 230.0), ("ntoskrnl.exe", 200.0), ("nvwgf2umx.dll", 170.0), ("nvlddmkm.sys", 10.0)];
+        // As fast as the screen, and nobody has much to do.
+        let l = run(241.0, 0.4, 0.9, 760.0, &loops, 40.0);
+        assert_eq!((l.main(), l.cap.map(|c| c.kind)), (Some(Limit::Cap), Some(CapKind::Screen)));
+        assert!(l.cpu_fps > 1000.0, "{}", l.cpu_fps);
+        // The driver's own frame limit.
+        let l = run(97.0, 0.01, 0.9, 400.0, &loops, 40.0);
+        assert_eq!((l.main(), l.cap.map(|c| c.kind)), (Some(Limit::Cap), Some(CapKind::Limiter)));
+        // It asks for as long as the card is busy.
+        assert_eq!(run(130.0, 0.4, 0.8, 850.0, &loops, 40.0).main(), Some(Limit::Gpu));
+        // Another thread of the game is late with its work.
+        let l = run(130.0, 0.4, 0.8, 500.0, &loops, 950.0);
+        assert_eq!(l.main(), Some(Limit::Cpu));
+        assert!((l.cpu_fps - 137.0).abs() < 3.0, "{}", l.cpu_fps);
+        // Neither of them: nobody knows.
+        assert_eq!(run(130.0, 0.4, 0.8, 500.0, &loops, 40.0).main(), Some(Limit::Waiting));
+        // The driver is really at work, or the game is.
+        assert_eq!(run(130.0, 0.4, 0.8, 500.0, &[("nvwgf2umx.dll", 500.0), ("ntdll.dll", 100.0)], 40.0).main(), Some(Limit::Cpu));
+        assert_eq!(run(130.0, 0.4, 0.1, 500.0, &[("game.exe", 500.0), ("ntdll.dll", 100.0)], 40.0).main(), Some(Limit::Cpu));
     }
 
     #[test]
