@@ -190,8 +190,9 @@ fn chart(r: &Recording, rep: &Report) -> String {
     for (i, u) in list.iter().enumerate() {
         let c = x(u.t);
         let _ = write!(s, r#"<path d="M{:.1} 6h10l-5 9z" fill="var(--serious)"><title>{} at {}: {}</title></path>"#, c - 5.0, ms(u.worst_ms), clock(u.t), esc(&cause_label(u.cause())));
-        if i < 12 && taken.len() < 4 && taken.iter().all(|o| (o - c).abs() > 74.0) && c < W - 60.0 {
-            let _ = write!(s, r#"<text class="num" x="{:.1}" y="{:.1}">{}</text>"#, c + 6.0, y(u.worst_ms) + 11.0, ms(u.worst_ms));
+        let room = list.iter().map(|u| x(u.t)).chain([W]).all(|o| o < c + 1.0 || o > c + 56.0);
+        if i < 12 && taken.len() < 6 && taken.iter().all(|o| (o - c).abs() > 74.0) && room {
+            let _ = write!(s, r#"<text class="num" x="{:.1}" y="14">{}</text>"#, c + 9.0, ms(u.worst_ms));
             taken.push(c);
         }
     }

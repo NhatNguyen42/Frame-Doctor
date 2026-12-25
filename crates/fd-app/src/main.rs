@@ -17,6 +17,8 @@ mod theme;
 use fd_win::{desk, util};
 
 pub const NAME: &str = "Frame Doctor";
+/// Under this name a running copy can be found.
+const ONE: &str = "FrameDoctorApp";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -32,15 +34,22 @@ fn main() {
     if args.first().is_some_and(|a| a == "--drive") {
         return shots::drive(&args[1..]);
     }
+    let has = |what: &str| args.iter().any(|a| a == what);
+    // `--again`: started by a copy without administrator rights that closes at this moment.
+    let again = has("--again");
+    if !again && desk::call_open_copy(ONE) {
+        return;
+    }
     // Windows only lets administrators measure frames. Ask once; without it the rest still works.
     let admin = util::is_elevated();
-    if !admin && !args.iter().any(|a| a == "--as-is") && desk::start_as_admin("").is_ok() {
+    if !admin && !has("--as-is") && desk::start_as_admin("").is_ok() {
         return;
     }
-    if !desk::is_first("FrameDoctorApp") {
-        desk::show_window(NAME);
+    if !desk::be_first(ONE, std::time::Duration::from_secs(if again { 8 } else { 0 })) {
+        desk::call_open_copy(ONE);
         return;
     }
+    desk::listen_for_calls(ONE);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(NAME)

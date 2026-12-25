@@ -4,12 +4,17 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Media::Audio::*;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
-use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
+use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, GetCurrentThreadId, INFINITE, OpenEventW, SetEvent, WaitForSingleObject,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -225,27 +230,79 @@ pub fn start_as_admin(args: &str) -> Result<(), String> {
     if r as usize > 32 { Ok(()) } else { Err(last_error()) }
 }
 
-/// Is this the only running copy of the app? Keeps the answer true for as long as it runs.
-pub fn is_first(name: &str) -> bool {
-    // SAFETY: the handle is left open on purpose, so that a second copy finds the name taken.
-    unsafe {
-        let h = CreateMutexW(std::ptr::null(), 0, wide(format!(r"Local\{name}")).as_ptr());
-        !h.is_null() && GetLastError() != ERROR_ALREADY_EXISTS
+/// Is this the only running copy of the app? Keeps the answer true for as long as it runs. A copy
+/// that is just closing gets `wait` to do so.
+pub fn be_first(name: &str, wait: Duration) -> bool {
+    let name = wide(format!(r"Local\{name}"));
+    let began = Instant::now();
+    loop {
+        // SAFETY: the handle is left open on purpose, so that a second copy finds the name taken.
+        unsafe {
+            let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+            // A copy with more rights than this one does not even let its name be opened.
+            if !h.is_null() && GetLastError() != ERROR_ALREADY_EXISTS {
+                return true;
+            }
+            if !h.is_null() {
+                CloseHandle(h);
+            }
+        }
+        if began.elapsed() >= wait {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(80));
     }
 }
 
-/// Brings the window with this title to the front.
-pub fn show_window(title: &str) -> bool {
-    let me = std::process::id();
-    let Some(w) = windows::all().into_iter().find(|w| w.title == title && w.pid != me) else { return false };
-    let h = w.handle as HWND;
-    // SAFETY: a stale handle makes these fail, nothing else.
+/// Asks the copy of the app that is already open to come to the front. False if there is none.
+pub fn call_open_copy(name: &str) -> bool {
+    // SAFETY: plain calls on a handle that is closed again.
     unsafe {
-        if IsIconic(h) != 0 {
-            ShowWindow(h, SW_RESTORE);
+        let h = OpenEventW(EVENT_MODIFY_STATE, 0, wide(format!(r"Local\{name}Show")).as_ptr());
+        if h.is_null() {
+            return false;
         }
-        SetForegroundWindow(h) != 0
+        AllowSetForegroundWindow(ASFW_ANY);
+        let ok = SetEvent(h) != 0;
+        CloseHandle(h);
+        ok
     }
+}
+
+/// Brings this app's own window to the front whenever a second copy calls.
+pub fn listen_for_calls(name: &str) {
+    let name = wide(format!(r"Local\{name}Show"));
+    // SAFETY: the descriptor lives until the event has been made, the event for as long as the app.
+    let event = unsafe {
+        // This app has administrator rights, the second copy does not have them yet. So everybody
+        // who is logged on may ring this bell, and do nothing else with it.
+        let rules = wide("D:(A;;GA;;;BA)(A;;GA;;;SY)(A;;0x100002;;;IU)");
+        let mut d: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(rules.as_ptr(), SDDL_REVISION_1, &mut d, std::ptr::null_mut()) == 0 {
+            return;
+        }
+        let a = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: d, bInheritHandle: 0 };
+        let h = CreateEventW(&a, 0, 0, name.as_ptr());
+        LocalFree(d);
+        h
+    };
+    if event.is_null() {
+        return;
+    }
+    let event = event as usize;
+    std::thread::spawn(move || {
+        // SAFETY: the event is never closed; a stale window handle makes the calls fail, nothing else.
+        while unsafe { WaitForSingleObject(event as HANDLE, INFINITE) } == WAIT_OBJECT_0 {
+            let Some(w) = windows::main_window(std::process::id()) else { continue };
+            unsafe {
+                let h = w.handle as HWND;
+                if IsIconic(h) != 0 {
+                    ShowWindow(h, SW_RESTORE);
+                }
+                SetForegroundWindow(h);
+            }
+        }
+    });
 }
 
 /// `%LOCALAPPDATA%\FrameDoctor`: settings, recordings, and what has to be undone.
@@ -276,6 +333,16 @@ mod tests {
     #[test]
     fn the_downloads_folder_exists() {
         assert!(downloads().is_dir(), "{:?}", downloads());
+    }
+
+    #[test]
+    fn only_one_copy_at_a_time() {
+        let name = format!("FrameDoctorTest{}", std::process::id());
+        assert!(!call_open_copy(&name));
+        assert!(be_first(&name, Duration::ZERO));
+        assert!(!be_first(&name, Duration::from_millis(100)));
+        listen_for_calls(&name);
+        assert!(call_open_copy(&name));
     }
 
     #[test]

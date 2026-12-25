@@ -256,8 +256,9 @@ pub fn frames(ui: &mut Ui, v: &mut View, r: &Recording, rep: &Report, picked: &m
     let mut taken: Vec<f32> = Vec::new();
     for s in tall.into_iter().take(12) {
         let x = v.x(plot, s.t);
-        if taken.len() < 4 && taken.iter().all(|o| (o - x).abs() > 74.0) && x < plot.right() - 52.0 {
-            p.text(pos2(x + 6.0, y(s.worst_ms).max(plot.top()) + 8.0), Align2::LEFT_CENTER, ms(s.worst_ms), FontId::new(11.5, semi()), t.ink);
+        let room = rep.stutters.iter().map(|s| v.x(plot, s.t)).chain([plot.right()]).all(|o| o < x + 1.0 || o > x + 54.0);
+        if taken.len() < 6 && taken.iter().all(|o| (o - x).abs() > 74.0) && room {
+            p.text(pos2(x + 9.0, lane - 1.0), Align2::LEFT_CENTER, ms(s.worst_ms), FontId::new(11.5, semi()), t.ink);
             taken.push(x);
         }
     }
