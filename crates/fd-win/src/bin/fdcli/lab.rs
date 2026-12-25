@@ -53,6 +53,22 @@ const SCENES: &[Scene] = &[
         expect: &["gpu-shared", "stutter-gpu-program"],
         title: "fd-guest",
     },
+    // The guest is there all the time, but the hitches are the game's own.
+    Scene {
+        name: "heavy-beside-guest",
+        game: "spike-gpu --every 1.3",
+        guest: Some(("fd-guest.exe", "cap --at 1330 --fps 60 --gpu 8000")),
+        expect: &["stutter-gpu"],
+        title: "",
+    },
+    // The other way round: the game is always the same, and the guest has the hitches.
+    Scene {
+        name: "gpu-guest-spike",
+        game: "cap --gpu 8000",
+        guest: Some(("fd-guest.exe", "spike-gpu --at 1330 --every 1.3")),
+        expect: &["stutter-gpu-program"],
+        title: "fd-guest",
+    },
 ];
 
 /// Ends the program when the scene is over, whatever happens in between.

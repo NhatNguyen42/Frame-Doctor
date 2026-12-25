@@ -620,7 +620,7 @@ fn stutter_finding(c: &Ctx, g: &Group, list: &[Stutter]) -> Finding {
         }
         Cause::GpuProgram(p) => {
             id = "stutter-gpu-program".into();
-            fixes.push(fix_with(format!("Close {} while you play.", nice_name(p)), Action::Close(vec![p.clone()])));
+            fixes.extend(free_the_card(p));
             (format!("{} gets in the way on the graphics card", nice_name(p)), format!("{} the card was busy with {} while the game had to wait.", capital(&n), nice_name(p)))
         }
         Cause::Background(p) => {
@@ -825,7 +825,7 @@ fn drop_findings(c: &Ctx, list: &[Drop]) -> Vec<Finding> {
             }
             Why::GpuProgram(p) => {
                 sev = Severity::Medium;
-                fixes.push(fix_with(format!("Close {} while you play.", nice_name(p)), Action::Close(vec![p.clone()])));
+                fixes.extend(free_the_card(p));
                 ("Another program used the graphics card", format!("{} took part of the card for itself.", nice_name(p)))
             }
             Why::GpuClock { from, to, heat } => {
@@ -879,6 +879,18 @@ fn drop_findings(c: &Ctx, list: &[Drop]) -> Vec<Finding> {
         });
     }
     out
+}
+
+/// What helps when this program takes the graphics card from the game.
+fn free_the_card(p: &str) -> Vec<Fix> {
+    if program(p).is_some_and(|k| k.closing == Closing::Never) || p.is_empty() || p.starts_with("process ") {
+        // Mostly the desktop itself, which has to be drawn as long as it can be seen.
+        return vec![
+            fix("Use the game's fullscreen mode, so that Windows does not have to mix it with other windows."),
+            fix("Close or minimise other windows that show video or animations, also on a second screen."),
+        ];
+    }
+    vec![fix_with(format!("Close {} while you play.", nice_name(p)), Action::Close(vec![p.into()]))]
 }
 
 fn heat_fixes() -> Vec<Fix> {
@@ -1415,6 +1427,14 @@ mod tests {
         assert_eq!(r.findings[0].id, "limit-gpu");
         let r = diagnose(&base(35.0, 144.0, card));
         assert_eq!((r.severity, r.headline.as_str()), (Severity::High, "Your graphics card is the limit"));
+    }
+
+    #[test]
+    fn nobody_is_told_to_close_a_part_of_windows() {
+        for p in ["dwm.exe", "System", "csrss.exe", "explorer.exe", "vgc.exe", "process 1234", ""] {
+            assert!(free_the_card(p).iter().all(|f| f.action.is_none() && !f.text.contains("Close Windows")), "{p}");
+        }
+        assert_eq!(free_the_card("chrome.exe")[0].action, Some(Action::Close(vec!["chrome.exe".into()])));
     }
 
     #[test]

@@ -93,6 +93,8 @@ pub struct Group {
 /// Averages over the ordinary frames of a recording.
 pub struct Normal {
     b: Breakdown,
+    /// How much of the lost time on the card was the game's own work, over all the smaller hitches.
+    own_part: Option<f32>,
 }
 
 impl Normal {
@@ -124,7 +126,18 @@ impl Normal {
         scale(&mut t.modules);
         scale(&mut t.others);
         b.drivers.iter_mut().for_each(|d| d.total_ms *= k);
-        Normal { b }
+        let (mut own, mut lost) = (0.0, 0.0);
+        for sp in &r.spikes {
+            let extra = sp.b.trail.gpu_ms - b.trail.gpu_ms;
+            if let Some((o, each)) = own_work(sp, r)
+                && extra > 0.0
+                && extra < each * TOO_SMALL
+            {
+                own += o;
+                lost += extra;
+            }
+        }
+        Normal { b, own_part: (lost > 0.0).then(|| (own / lost).clamp(0.0, 1.0)) }
     }
 
     fn module(&self, name: &str) -> f32 {
@@ -158,30 +171,52 @@ pub fn vram_full(s: &Second, card: Option<usize>, total_mb: f32) -> bool {
     s.vram_spill_mb > 100.0 || (total_mb > 0.0 && used > total_mb * 0.97)
 }
 
-/// The program that kept the graphics card from the game in a slow frame, and for how long, in
+/// The programs that kept the graphics card from the game in a slow frame, and for how long, in
 /// milliseconds. Windows accounts for work when it is finished, about ten times a second, so small
 /// amounts mean nothing. `extra` is how much longer than usual the frame spent on the card.
-fn card_guest(sp: &Spike, extra: f32, r: &Recording) -> Option<(String, f32)> {
-    let c = sp.card.as_ref()?;
+fn card_guests(sp: &Spike, extra: f32, n: &Normal, r: &Recording) -> Vec<(String, f32)> {
+    let mut out = Vec::new();
+    let Some(c) = &sp.card else { return out };
+    // Only what was not the game's own work can be put down to others.
+    let own = own_part(sp, extra, n, r);
+    let mut left = extra * (1.0 - own.unwrap_or(0.0));
     let usual = |name: &str| median(&r.timeline.iter().filter_map(|s| s.card.as_ref()).map(|c| c.share_of(name)).collect::<Vec<_>>());
-    let more = c.others.iter().map(|o| (o.name.clone(), o.ms - usual(&o.name) * c.len_ms)).max_by(|a, b| a.1.total_cmp(&b.1));
-    if let Some(m) = more.filter(|m| m.1 > 4.0 && m.1 >= extra * 0.4) {
-        return Some(m);
+    let more = c.others.iter().map(|o| (o, o.ms - usual(&o.name) * c.len_ms)).max_by(|a, b| a.1.total_cmp(&b.1));
+    if let Some((o, ms)) = more.filter(|m| m.1 > 4.0 && m.1 >= extra * 0.4) {
+        let part = ms.min(left);
+        out.push((o.name.clone(), part));
+        left -= part;
     }
     // A program that uses the card all the time takes its turns between the game's pictures, and
-    // now and then one turn more. The game's own work tells: it stayed as it always is.
-    let top = c.others.iter().max_by(|a, b| a.ms.total_cmp(&b.ms))?;
-    let own = own_extra(sp, r)?;
-    (c.share_of(&top.name) >= 0.1 && top.ms >= extra * 0.5 && own < extra * 0.3).then(|| (top.name.clone(), extra - own))
+    // now and then one turn more.
+    if own.is_some_and(|o| o < 0.5)
+        && let Some(o) = c.others.iter().max_by(|a, b| a.ms.total_cmp(&b.ms))
+        && c.share_of(&o.name) >= 0.1
+        && o.ms >= extra * 0.5
+    {
+        out.push((o.name.clone(), left));
+    }
+    out
 }
 
-/// How much more than usual the card worked for the game itself around a slow frame. None where
-/// Windows does not tell.
-fn own_extra(sp: &Spike, r: &Recording) -> Option<f32> {
-    let c = sp.card.as_ref()?;
-    let near = |s: &&Second| (s.t - sp.t).abs() < 10.0;
-    let each: Vec<f32> = r.timeline.iter().filter(near).filter_map(|s| s.card.as_ref()?.each_ms()).collect();
-    (c.frames > 0.0 && !each.is_empty()).then(|| (c.game_ms - median(&each) * c.frames).max(0.0))
+/// How much more than usual the card worked for the game itself around a slow frame, and what it
+/// usually does for one picture, in milliseconds. None where Windows does not tell.
+fn own_work(sp: &Spike, r: &Recording) -> Option<(f32, f32)> {
+    let c = sp.card.as_ref().filter(|c| c.frames > 0.0)?;
+    let at = |t: f64| r.timeline.partition_point(|s| s.t < t);
+    let each: Vec<f32> = r.timeline[at(sp.t - 10.0)..at(sp.t + 10.0)].iter().filter_map(|s| s.card.as_ref()?.each_ms()).collect();
+    let usual = median(&each);
+    (!each.is_empty()).then(|| (c.game_ms - usual * c.frames, usual))
+}
+
+/// The accounting is off by a picture or two. A frame that lost less than this many cannot be judged
+/// alone, but all of them together can.
+const TOO_SMALL: f32 = 2.5;
+
+/// How much of the longer time on the card was the game's own doing, 0 to 1?
+fn own_part(sp: &Spike, extra: f32, n: &Normal, r: &Recording) -> Option<f32> {
+    let (own, each) = own_work(sp, r)?;
+    if extra < each * TOO_SMALL { n.own_part } else { Some((own / extra).clamp(0.0, 1.0)) }
 }
 
 /// Did one picture around a gap on the screen keep the card clearly longer than its neighbours did?
@@ -289,12 +324,11 @@ pub fn explain(sp: &Spike, n: &Normal, r: &Recording) -> Vec<(Cause, f32)> {
 
     // ----- the graphics card -----
     let mut gpu = more(t.gpu_ms, nt.gpu_ms) + asking;
-    if gpu > 0.0
-        && let Some((name, ms)) = card_guest(sp, gpu, r)
-    {
-        let part = ms.min(gpu);
-        put(&mut c, Cause::GpuProgram(name), part);
-        gpu -= part;
+    if gpu > 0.0 {
+        for (name, ms) in card_guests(sp, gpu, n, r) {
+            put(&mut c, Cause::GpuProgram(name), ms);
+            gpu -= ms;
+        }
     }
     if gpu > 0.0 && sp.screen && !heavy_picture(sp, gpu, r) {
         // The card worked as always and finished one picture after the other, but Windows left them out.
@@ -567,6 +601,7 @@ pub(crate) mod tests {
         // Measured: the game needs 1.6 ms for a picture, and waits for one or two turns of the guest.
         let used = |len: f32, frames: f32, game: f32, guest: f32| Some(CardUse { len_ms: len, game_ms: game, frames, others: vec![Share { name: "guest.exe".into(), ms: guest }] });
         let mut r = rec();
+        r.normal.iter_mut().for_each(|n| n.trail.gpu_ms = 10.0);
         r.timeline = (1..=9).map(|t| Second { t: t as f64, card: used(1000.0, 128.0, 200.0, 730.0), ..Default::default() }).collect();
         let slow = |ms: f32, card: Option<CardUse>| {
             let mut s = spike(ms, |b| {
@@ -582,6 +617,15 @@ pub(crate) mod tests {
         assert!(share > 0.9);
         // Here the picture itself was heavy, whoever else is there.
         assert_eq!(top(&slow(90.0, used(300.0, 26.0, 121.0, 160.0)), &r).0, Cause::GpuWork);
+
+        // With 6 ms for each picture the accounting is too coarse for one hitch of 9 ms, so all of
+        // them are judged together. Measured again:
+        r.timeline = (1..=9).map(|t| Second { t: t as f64, card: used(1000.0, 89.0, 545.0, 414.0), ..Default::default() }).collect();
+        let some = |own: [f32; 4]| own.map(|o| slow(19.0, used(203.0, 17.5, 107.2 + o, 88.0))).to_vec();
+        r.spikes = some([-8.2, 2.2, 6.2, 4.9]);
+        assert!(r.spikes.iter().all(|s| top(s, &r).0 == Cause::GpuProgram("guest.exe".into())));
+        r.spikes = some([4.0, 14.0, 7.5, 9.5]);
+        assert!(r.spikes.iter().all(|s| top(s, &r).0 == Cause::GpuWork));
     }
 
     #[test]
