@@ -51,6 +51,13 @@ fn main() {
     }
     desk::listen_for_calls(ONE);
     std::panic::set_hook(Box::new(crashed));
+    #[cfg(debug_assertions)]
+    if has("--crash") {
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            panic!("crashing on request");
+        });
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(NAME)
@@ -72,7 +79,7 @@ fn crashed(what: &std::panic::PanicHookInfo) {
     // The thread that takes in the measurements notes its own trouble, and only the recording is lost.
     let small = std::thread::current().name() == Some("trace");
     if !small {
-        fd_win::recorder::stop_measuring(engine::TRACE);
+        engine::abandon();
     }
     let file = desk::data_folder().join("crash.txt");
     let _ = std::fs::create_dir_all(desk::data_folder());
@@ -80,7 +87,7 @@ fn crashed(what: &std::panic::PanicHookInfo) {
     if small {
         return;
     }
-    desk::tell(NAME, &format!("Something went wrong, and {NAME} has to close. Your recordings are safe.\n\nWhat happened is written in\n{}", file.display()));
+    desk::tell(NAME, &format!("Something went wrong, and {NAME} has to close. The recordings you have saved are safe.\n\nWhat happened is written in\n{}", file.display()));
     std::process::exit(1);
 }
 

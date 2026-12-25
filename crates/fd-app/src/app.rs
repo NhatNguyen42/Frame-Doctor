@@ -8,7 +8,6 @@ use egui::{CentralPanel, Frame, Margin, Panel, Stroke, Ui, vec2};
 use fd_core::prep::Choice;
 use fd_core::report::{Action, Setting};
 use fd_win::desk::{self, Shortcuts};
-use fd_win::recorder::stop_measuring;
 
 use crate::engine::{Ask, Engine, News, Phase};
 use crate::jobs::{Done, Jobs, memory_text};
@@ -82,7 +81,7 @@ impl App {
         app.register();
         let jobs = app.jobs.clone();
         desk::before_shutdown(move || {
-            stop_measuring(crate::engine::TRACE);
+            crate::engine::abandon();
             jobs.at_shutdown();
         });
         app

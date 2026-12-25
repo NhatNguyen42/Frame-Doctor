@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -15,7 +16,7 @@ use fd_win::recorder::{Recorder, Watcher, stop_measuring};
 use fd_win::{nt, prep, sensors, system, util, windows};
 
 /// Name of the measurement in Windows, so that a leftover of a crash is found and replaced.
-pub const TRACE: &str = "FrameDoctor";
+const TRACE: &str = "FrameDoctor";
 /// Recordings end here at the latest.
 const LONGEST: f64 = 20.0 * 60.0;
 const SHORTEST: f64 = 2.0;
@@ -95,6 +96,15 @@ pub enum News {
 pub struct Engine {
     asks: Option<Sender<Ask>>,
     pub state: Arc<Mutex<State>>,
+}
+
+static ENDING: AtomicBool = AtomicBool::new(false);
+
+/// Ends the measurement at once and for good, when the app is about to be gone: after a crash, or
+/// when Windows shuts down. The engine may still be running, but starts nothing any more.
+pub fn abandon() {
+    ENDING.store(true, SeqCst);
+    stop_measuring(TRACE);
 }
 
 /// The engine's thread, for [`finish`].
@@ -284,7 +294,14 @@ impl Worker {
             if self.retry.is_some_and(|t| t > Instant::now()) {
                 return;
             }
+            if ENDING.load(SeqCst) {
+                return;
+            }
             let r = Watcher::start(TRACE);
+            if ENDING.load(SeqCst) {
+                // It ended while this was starting.
+                return stop_measuring(TRACE);
+            }
             let mut s = self.state.lock().unwrap();
             match r {
                 Ok(w) => {
@@ -406,7 +423,14 @@ impl Worker {
             w.stop();
         }
         self.marks = 0;
-        match Recorder::start(TRACE, pid, self.ping) {
+        if ENDING.load(SeqCst) {
+            return;
+        }
+        let r = Recorder::start(TRACE, pid, self.ping);
+        if ENDING.load(SeqCst) {
+            return stop_measuring(TRACE);
+        }
+        match r {
             Ok(r) => {
                 self.recorder = Some(r);
                 self.state.lock().unwrap().now = Now { length: self.length as f64, ..Default::default() };
