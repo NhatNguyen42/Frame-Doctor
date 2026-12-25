@@ -49,8 +49,8 @@ const SCENES: &[Scene] = &[
         name: "gpu-guest",
         game: "gpu",
         guest: Some(("fd-guest.exe", "gpu")),
-        expect: &["limit-gpu", "stutter-gpu-program"],
-        title: "",
+        expect: &["gpu-shared"],
+        title: "fd-guest",
     },
 ];
 
@@ -91,7 +91,7 @@ pub fn run(args: &[String]) {
     let extra = if args.iter().any(|a| a == "--full") { " --full" } else { "" };
     let dir = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
     let lab = dir.join("fd-lab.exe");
-    let save = dir.join("lab");
+    let save = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../recordings/lab");
     std::fs::create_dir_all(&save).unwrap();
     let system = fd_win::system::read();
     let (mut good, mut n) = (0, 0);

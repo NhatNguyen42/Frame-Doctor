@@ -74,12 +74,16 @@ struct Thread {
     off: i64,
     ready: i64,
     waker: u32,
+    waker_pid: u32,
+    waker_code: u64,
     wake_cpu: u16,
     reason: u8,
     by_driver: bool,
     /// Recent share of one core, 0 to 1.
     share: f32,
     last_present: i64,
+    /// Start of the call that hands over a frame, while the thread is inside it.
+    in_present: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -94,6 +98,24 @@ pub struct Module {
 pub struct Proc {
     pub name: String,
     pub parent: u32,
+}
+
+impl Thread {
+    /// The wait it is in, or has just come out of.
+    fn wait(&self, tid: u32, ready: i64, to: i64) -> Wait {
+        Wait {
+            from: self.off,
+            ready,
+            to,
+            tid,
+            waker: self.waker,
+            owner: self.waker_pid,
+            code: self.waker_code,
+            cpu: self.wake_cpu,
+            reason: self.reason,
+            by_driver: self.by_driver,
+        }
+    }
 }
 
 const KERNEL_SPACE: u64 = 0xffff_8000_0000_0000;
@@ -113,6 +135,8 @@ pub struct Sched {
     faults: VecDeque<Fault>,
     disks: VecDeque<Io>,
     samples: VecDeque<Sample>,
+    /// Calls that handed over a frame: (thread, start, end).
+    calls: VecDeque<(u32, i64, i64)>,
     shaders: VecDeque<(i64, i64)>,
     shader_open: FastMap<u32, i64>,
     shader_misses: VecDeque<(i64, u32)>,
@@ -144,6 +168,7 @@ impl Sched {
             faults: VecDeque::new(),
             disks: VecDeque::new(),
             samples: VecDeque::new(),
+            calls: VecDeque::new(),
             shaders: VecDeque::new(),
             shader_open: FastMap::default(),
             shader_misses: VecDeque::new(),
@@ -175,11 +200,10 @@ impl Sched {
         self.threads.get(&tid).map_or(0, |t| t.pid)
     }
 
-    fn who(&self, tid: u32) -> Who {
-        let Some(th) = self.threads.get(&tid) else { return Who::Unknown };
-        match th.pid {
+    fn who(&self, w: &Wait) -> Who {
+        match w.owner {
             0 => Who::Unknown,
-            4 => match self.module_at(th.code).map(|m| &*m.name) {
+            4 => match self.module_at(w.code).map(|m| &*m.name) {
                 Some(n) if is_graphics_driver(n) => Who::Graphics,
                 Some(n) if is_storage_driver(n) => Who::Storage,
                 _ => Who::Program(4),
@@ -190,7 +214,19 @@ impl Sched {
     }
 
     pub fn note_present(&mut self, tid: u32, t: i64) {
-        self.threads.entry(tid).or_default().last_present = t;
+        let th = self.threads.entry(tid).or_default();
+        th.last_present = t;
+        th.in_present = t;
+    }
+
+    pub fn present_done(&mut self, tid: u32, t: i64) {
+        let target = self.target;
+        let Some(th) = self.threads.get_mut(&tid).filter(|th| th.pid == target && th.in_present > 0) else { return };
+        let start = std::mem::take(&mut th.in_present);
+        if start < t {
+            trim_front(&mut self.calls, |c| c.2 < t - self.keep);
+            self.calls.push_back((tid, start, t));
+        }
     }
 
     /// Handles one kernel event.
@@ -201,10 +237,10 @@ impl Sched {
             (kernel::THREAD, 50) => self.make_ready(t, ev.cpu(), ev.u32_at(0), ev.u8_at(6) & 1 != 0),
             (kernel::THREAD, 1 | 3) => {
                 let (pid, tid) = (ev.u32_at(0), ev.u32_at(4));
-                let th = self.threads.entry(tid).or_default();
                 if ev.opcode() == 1 {
-                    *th = Thread::default();
+                    self.thread_born(t, ev.cpu(), pid, tid);
                 }
+                let th = self.threads.entry(tid).or_default();
                 th.pid = pid;
                 th.code = ev.u64_at(48);
                 if ev.data.len() > 74 {
@@ -311,6 +347,13 @@ impl Sched {
         }
     }
 
+    /// From here on the new thread wants to run, thanks to the thread that made it.
+    fn thread_born(&mut self, t: i64, cpu: u16, pid: u32, tid: u32) {
+        let waker = self.cpus.get(cpu as usize).map_or(0, |c| c.tid);
+        let waker_pid = self.pid_of(waker);
+        self.threads.insert(tid, Thread { pid, off: t, ready: t, waker, waker_pid, wake_cpu: cpu, ..Default::default() });
+    }
+
     fn switch(&mut self, t: i64, cpu: u16, new: u32, old: u32, reason: u8, state: u8) {
         let new_pid = if new == 0 { 0 } else { self.pid_of(new) };
         let Some(c) = self.cpus.get_mut(cpu as usize) else { return };
@@ -330,7 +373,7 @@ impl Sched {
             // Still able to run, it only had to give up its core.
             let pushed_out = matches!(state, 1 | 3 | 7);
             th.ready = if pushed_out { t } else { 0 };
-            th.waker = 0;
+            (th.waker, th.waker_pid, th.waker_code) = (0, 0, 0);
             th.by_driver = false;
         }
         if new_pid == self.target
@@ -339,7 +382,7 @@ impl Sched {
         {
             if th.off != 0 && th.off < t {
                 let ready = if th.ready != 0 { th.ready } else { t };
-                let w = Wait { from: th.off, ready, to: t, tid: new, waker: th.waker, cpu: th.wake_cpu, reason: th.reason, by_driver: th.by_driver };
+                let w = th.wait(new, ready, t);
                 trim_front(&mut self.waits, |w| w.to < t - self.keep);
                 self.waits.push_back(w);
             }
@@ -350,13 +393,12 @@ impl Sched {
 
     fn make_ready(&mut self, t: i64, cpu: u16, tid: u32, by_driver: bool) {
         let waker = self.cpus.get(cpu as usize).map_or(0, |c| c.tid);
-        if let Some(th) = self.threads.get_mut(&tid)
-            && th.pid == self.target
-            && th.off != 0
-            && th.ready == 0
-        {
+        let from = |s: &Sched| s.threads.get(&waker).filter(|_| waker != 0).map_or((0, 0), |w| (w.pid, w.code));
+        if self.threads.get(&tid).is_some_and(|th| th.pid == self.target && th.off != 0 && th.ready == 0) {
+            let (pid, code) = from(self);
+            let th = self.threads.get_mut(&tid).unwrap();
             th.ready = t;
-            th.waker = waker;
+            (th.waker, th.waker_pid, th.waker_code) = (waker, pid, code);
             th.wake_cpu = cpu;
             th.by_driver = by_driver;
         }
@@ -452,7 +494,10 @@ impl Sched {
         }
         out.game_cpu_ms = self.to_ms(per_thread.values().sum());
         out.other_cpu_ms = self.to_ms(others.values().sum());
-        out.top_thread_ms = self.to_ms(per_thread.values().copied().max().unwrap_or(0));
+        for r in &mine {
+            lanes.entry(r.tid).or_default().push((r.start, r.end));
+        }
+        lanes.values_mut().for_each(|v| v.sort_unstable());
 
         // The threads that make frames: busy lately, busy now, or the one handing frames over.
         let recent = hi - (2000.0 / self.ms) as i64;
@@ -469,16 +514,11 @@ impl Sched {
         out.cpu_ms = self.to_ms(cpu.total());
 
         // ----- waiting -----
-        let open_waits = self.threads.iter().filter(|(_, th)| th.pid == game && th.off != 0 && th.off < hi).map(|(tid, th)| Wait {
-            from: th.off,
-            ready: if th.ready != 0 { th.ready.min(hi) } else { hi },
-            to: hi,
-            tid: *tid,
-            waker: th.waker,
-            cpu: th.wake_cpu,
-            reason: th.reason,
-            by_driver: th.by_driver,
-        });
+        let open_waits = self
+            .threads
+            .iter()
+            .filter(|(_, th)| th.pid == game && th.off != 0 && th.off < hi)
+            .map(|(tid, th)| th.wait(*tid, if th.ready != 0 { th.ready.min(hi) } else { hi }, hi));
         let waits: Vec<Wait> = self
             .waits
             .iter()
@@ -501,10 +541,12 @@ impl Sched {
         let card = gpu.main_adapter(game);
         let mut g_mine = Vec::new();
         let mut g_other = Vec::new();
+        let mut done = Vec::new();
         let mut g_by: FastMap<u32, i64> = FastMap::default();
         for s in gpu.window(lo, hi).filter(|s| s.engine == Engine::Render && (card.is_none() || card == Some(s.adapter))) {
             if s.pid == game {
                 g_mine.push((s.start, s.end));
+                done.push(s.end);
             } else {
                 g_other.push((s.start, s.end));
                 *g_by.entry(s.pid).or_default() += cut(s.start, s.end);
@@ -514,6 +556,29 @@ impl Sched {
         let g_other = Spans::new(g_other, lo, hi);
         out.gpu_ms = self.to_ms(g_mine.total());
         out.gpu_other_ms = self.to_ms(g_other.total());
+
+        // Some graphics drivers do not sleep while the card catches up. They stay in the call that
+        // hands over a frame and keep asking whether the card is done. That is no work of the game.
+        let mut asking: FastMap<u32, Vec<(i64, i64)>> = FastMap::default();
+        if g_mine.total() * 10 >= len * 9 {
+            let tenth_ms = (0.1 / self.ms) as i64;
+            done.sort_unstable();
+            let steady = g_mine.bridged(tenth_ms * 2);
+            for (tid, a, b) in self.calls.iter().rev().take_while(|c| c.2 > lo).filter(|c| c.1 < hi && c.2 - c.1 > tenth_ms * 2) {
+                let near = done.get(done.partition_point(|d| *d < b - tenth_ms * 3)).is_some_and(|d| *d <= b + tenth_ms);
+                if near && steady.at(*b, tenth_ms * 3).is_some_and(|s| s.0 <= (*a).max(lo) + (b - a) / 10) {
+                    asking.entry(*tid).or_default().push((*a, *b));
+                }
+            }
+            asking.values_mut().for_each(|v| v.sort_unstable());
+        }
+        let busiest = per_thread.iter().map(|(tid, run)| {
+            let idle = asking.get(tid).zip(lanes.get(tid)).map_or(0, |(calls, runs)| {
+                Spans::new(calls.iter().copied(), lo, hi).intersect(&Spans::new(runs.iter().copied(), lo, hi)).total()
+            });
+            run - idle
+        });
+        out.top_thread_ms = self.to_ms(busiest.max().unwrap_or(0));
 
         // ----- disk -----
         let mut game_io = Vec::new();
@@ -576,14 +641,11 @@ impl Sched {
         out.idle_ms = self.to_ms(Spans::whole(lo, hi).minus(&known).total());
 
         // ----- the trail -----
-        for r in &mine {
-            lanes.entry(r.tid).or_default().push((r.start, r.end));
-        }
-        lanes.values_mut().for_each(|v| v.sort_unstable());
         let presenter = self.threads.iter().filter(|(_, th)| th.pid == game && th.last_present > lo).max_by_key(|(_, th)| th.last_present);
         if let Some((presenter, th)) = presenter {
             let end = th.last_present.min(hi);
-            out.trail = self.trail(lo, end, *presenter, &lanes, &waits, &faults, &g_mine, &g_other, &disk, if detail { 12 } else { 6 });
+            let calls = asking.get(presenter).map_or(&[][..], |v| &v[..]);
+            out.trail = self.trail(lo, end, *presenter, &lanes, &waits, &faults, &g_mine, &g_other, &disk, calls, if detail { 12 } else { 6 });
         }
 
         // ----- who and where -----
@@ -624,7 +686,7 @@ impl Sched {
             if let Some(w) = longest {
                 u.longest_wait_ms = self.to_ms(w.ready - w.from);
                 u.wait = wait_kind(w.reason);
-                let by = self.pid_of(w.waker);
+                let by = w.owner;
                 u.woken_by = if w.by_driver {
                     "a driver".into()
                 } else if by == game || w.waker == 0 {
@@ -675,6 +737,7 @@ impl Sched {
         gpu: &Spans,
         gpu_other: &Spans,
         disk: &Spans,
+        asking: &[(i64, i64)],
         n: usize,
     ) -> Trail {
         let tenth_ms = (0.1 / self.ms) as i64;
@@ -695,7 +758,10 @@ impl Sched {
         dpcs.values_mut().for_each(|v| v.reverse());
         // Threads wake up inside the driver routine that has the news, so that routine tells what it was.
         let source = |cpu: u16, t: i64| -> Source {
-            let Some(d) = dpcs.get(&cpu).and_then(|v| v.get(v.partition_point(|d| d.end < t))).filter(|d| d.start <= t) else { return Source::Timer };
+            let list = dpcs.get(&cpu).map_or(&[][..], |v| &v[..]);
+            // An interrupt that came in between ends first, and may have begun after the wake-up.
+            let around = list[list.partition_point(|d| d.end < t)..].iter().take(200).find(|d| d.start <= t);
+            let Some(d) = around else { return if hi - t < tenth_ms * 20 { Source::Unknown } else { Source::Timer } };
             match self.module_at(d.routine).map(|m| &*m.name) {
                 None | Some("ntoskrnl.exe" | "hal.dll" | "ntkrnlmp.exe") => Source::Timer,
                 Some(n) if is_graphics_driver(n) => Source::Graphics,
@@ -713,8 +779,9 @@ impl Sched {
             gpu: &gpu.bridged(tenth_ms * 2),
             gpu_other: &gpu_other.bridged(tenth_ms * 2),
             disk,
+            asking,
             source: &source,
-            who: &|tid| self.who(tid),
+            who: &|w| self.who(w),
             slack: tenth_ms * 3,
         }
         .walk();
@@ -830,5 +897,137 @@ fn wait_kind(reason: u8) -> WaitKind {
         6 | 13 | 15 | 16 | 17 | 21 | 37 => WaitKind::Signal,
         0 | 7 | 26 | 27 | 28 | 29 | 34 | 35 | 36 => WaitKind::Kernel,
         _ => WaitKind::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Numbers no real program has.
+    const GAME: u32 = 77_000_001;
+    const MAIN: u32 = 77_000_101;
+    const WORKER: u32 = 77_000_102;
+    const OTHER: u32 = 77_000_201;
+    const DXGKRNL: u64 = KERNEL_SPACE + 0x10_0000;
+    const NTOS: u64 = KERNEL_SPACE + 0x20_0000;
+
+    /// A small PC whose events are written by hand, with times in milliseconds.
+    struct Pc {
+        s: Sched,
+        g: GpuTracker,
+        ms: f64,
+        packets: u32,
+    }
+
+    impl Pc {
+        fn new() -> Pc {
+            let mut s = Sched::new(GAME, 8.0);
+            for (tid, pid) in [(MAIN, GAME), (OTHER, 77_000_002)] {
+                s.threads.insert(tid, Thread { pid, ..Default::default() });
+            }
+            s.procs.insert(77_000_002, Proc { name: "other.exe".into(), parent: 0 });
+            for (base, name) in [(DXGKRNL, "dxgkrnl.sys"), (NTOS, "ntoskrnl.exe")] {
+                s.kernel_mods.push(Module { base, end: base + 0x1000, name: name.into(), path: String::new() });
+            }
+            let mut g = GpuTracker::default();
+            g.keep = 8 * qpc_freq();
+            g.device(1, 100);
+            g.engine_type(100, 0, 1);
+            g.context(10, 1, 0, GAME);
+            Pc { s, g, ms: qpc_freq() as f64 / 1000.0, packets: 0 }
+        }
+        /// The clock starts at one second, so that 0 is a usable time.
+        fn at(&self, ms: f64) -> i64 {
+            qpc_freq() + (ms * self.ms) as i64
+        }
+        fn switch(&mut self, ms: f64, cpu: u16, new: u32, old: u32) {
+            self.s.switch(self.at(ms), cpu, new, old, 6, 5);
+        }
+        fn driver(&mut self, from: f64, to: f64, cpu: u16, routine: u64) {
+            let (start, end) = (self.at(from), self.at(to));
+            self.s.dpcs.push_back(Dpc { start, end, routine, cpu });
+        }
+        fn card(&mut self, from: f64, to: f64) {
+            self.packets += 1;
+            self.g.dma_start(10, self.packets, self.at(from));
+            self.g.dma_done(10, self.packets, self.at(to));
+        }
+        fn frame(&mut self, from: f64, to: f64) -> Breakdown {
+            self.s.note_present(MAIN, self.at(to));
+            self.s.breakdown(self.at(from), self.at(to), &self.g, true)
+        }
+    }
+
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.02
+    }
+
+    #[test]
+    fn finds_the_routine_that_woke_the_thread() {
+        // The graphics driver's routine wakes the thread at 9.0. A short interrupt comes in between
+        // and is logged first.
+        let mut p = Pc::new();
+        p.card(1.0, 8.98);
+        p.switch(0.0, 0, MAIN, 0);
+        p.switch(2.0, 0, 0, MAIN);
+        p.driver(9.05, 9.10, 1, NTOS);
+        p.driver(8.95, 9.30, 1, DXGKRNL);
+        p.s.make_ready(p.at(9.0), 1, MAIN, true);
+        p.switch(9.0, 0, MAIN, 0);
+        let b = p.frame(0.0, 10.0);
+        assert!(near(b.trail.gpu_ms, 8.0) && near(b.trail.run_ms, 2.0) && b.trail.pause_ms == 0.0, "{:?}", b.trail);
+    }
+
+    #[test]
+    fn a_new_thread_that_gets_no_core_is_starved() {
+        let mut p = Pc::new();
+        p.switch(0.0, 0, MAIN, 0);
+        p.s.thread_born(p.at(2.0), 0, GAME, WORKER);
+        p.switch(3.0, 0, 0, MAIN);
+        p.switch(6.0, 1, WORKER, 0);
+        p.s.make_ready(p.at(8.0), 1, MAIN, false);
+        p.switch(8.0, 0, MAIN, 0);
+        p.switch(8.01, 1, 0, WORKER);
+        // The worker is gone and its number belongs to another program now.
+        p.s.threads.insert(WORKER, Thread { pid: 77_000_002, ..Default::default() });
+        let b = p.frame(0.0, 10.0);
+        assert!(near(b.trail.starved_ms, 4.0) && near(b.trail.run_ms, 6.0) && b.trail.other_ms == 0.0, "{:?}", b.trail);
+    }
+
+    #[test]
+    fn remembers_whose_thread_ended_the_wait() {
+        let mut p = Pc::new();
+        p.switch(0.0, 0, MAIN, 0);
+        p.switch(2.0, 0, 0, MAIN);
+        p.switch(3.0, 1, OTHER, 0);
+        p.s.make_ready(p.at(8.0), 1, MAIN, false);
+        p.switch(8.0, 0, MAIN, 0);
+        p.s.threads.get_mut(&OTHER).unwrap().pid = 77_000_003;
+        let b = p.frame(0.0, 10.0);
+        assert!(near(b.trail.other_ms, 6.0), "{:?}", b.trail);
+        assert_eq!(b.trail.others[0].name, "other.exe");
+    }
+
+    #[test]
+    fn a_driver_that_keeps_asking_is_not_work() {
+        // The call that hands over the previous frame lasts until the card is done, without any sleep.
+        let mut p = Pc::new();
+        p.switch(0.0, 0, MAIN, 0);
+        p.card(-1.0, 7.0);
+        p.card(5.0, 10.5);
+        p.s.note_present(MAIN, p.at(0.0));
+        p.s.present_done(MAIN, p.at(7.05));
+        let b = p.frame(0.0, 10.0);
+        assert!(near(b.trail.gpu_ms, 7.05) && near(b.trail.run_ms, 2.95), "{:?}", b.trail);
+        assert!(near(b.top_thread_ms, 2.95), "{}", b.top_thread_ms);
+        // With an idle card the same call is the driver's own work.
+        let mut p = Pc::new();
+        p.switch(0.0, 0, MAIN, 0);
+        p.card(5.0, 7.0);
+        p.s.note_present(MAIN, p.at(0.0));
+        p.s.present_done(MAIN, p.at(7.05));
+        let b = p.frame(0.0, 10.0);
+        assert!(near(b.trail.run_ms, 10.0) && near(b.top_thread_ms, 10.0), "{:?}", b.trail);
     }
 }

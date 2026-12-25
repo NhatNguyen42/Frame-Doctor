@@ -94,11 +94,14 @@ fn reason(r: &Recording, part: &[&Second], steady: &[&Second], m: &[Moment], ms:
         if part.iter().filter(|s| vram_full(s, card, total)).count() * 2 > part.len() && !steady.iter().all(|s| vram_full(s, card, total)) {
             return Why::VramFull;
         }
-        let other = (avg(part, |s| s.b.gpu_other_ms) - avg(steady, |s| s.b.gpu_other_ms)) / 1000.0;
-        if other > 0.15 {
-            let mut b = Breakdown::default();
-            part.iter().for_each(|s| b.add(&s.b));
-            return Why::GpuProgram(b.gpu_others.first().map_or(String::new(), |o| o.name.clone()));
+        // Windows' own accounting says who really had the card; the trace also counts standing in line.
+        let taken = |s: &Second| s.card.as_ref().map_or(s.b.frac(s.b.gpu_other_ms), |c| c.frac(c.others_ms()));
+        if avg(part, taken) - avg(steady, taken) > 0.12 {
+            let mut all: Vec<Share> = Vec::new();
+            for s in part {
+                merge_shares(&mut all, s.card.as_ref().map_or(&s.b.gpu_others, |c| &c.others));
+            }
+            return Why::GpuProgram(all.first().map_or(String::new(), |o| o.name.clone()));
         }
         let (was, now) = (avg(steady, |s| gpu(s).core_mhz), avg(part, |s| gpu(s).core_mhz));
         if was > 0.0 && now > 0.0 && now < was * 0.85 && fps_steady > 0.0 && fps / fps_steady > now / was * 0.7 {
@@ -209,6 +212,15 @@ mod tests {
             |_| {},
         );
         assert_eq!(d[0].why, Why::GpuProgram("obs64.exe".into()));
+        // Standing in line together is not the same as taking the card away.
+        let both = |b: &mut Breakdown| {
+            card(b);
+            b.gpu_other_ms = 900.0;
+        };
+        let d = run(60.0, card, both, |s| s.card = Some(CardUse { len_ms: 1000.0, game_ms: 960.0, others: vec![Share { name: "dwm.exe".into(), ms: 30.0 }] }));
+        assert_eq!(d[0].why, Why::HeavierPicture);
+        let d = run(60.0, card, both, |s| s.card = Some(CardUse { len_ms: 1000.0, game_ms: 600.0, others: vec![Share { name: "chrome.exe".into(), ms: 380.0 }] }));
+        assert_eq!(d[0].why, Why::GpuProgram("chrome.exe".into()));
     }
 
     #[test]

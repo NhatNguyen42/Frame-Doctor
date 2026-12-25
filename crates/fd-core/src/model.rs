@@ -284,7 +284,7 @@ pub struct Breakdown {
     pub files: Vec<FileUse>,
 }
 
-fn merge_shares(into: &mut Vec<Share>, from: &[Share]) {
+pub(crate) fn merge_shares(into: &mut Vec<Share>, from: &[Share]) {
     for f in from {
         match into.iter_mut().find(|s| s.name == f.name) {
             Some(s) => s.ms += f.ms,

@@ -71,6 +71,11 @@ pub struct Card {
 }
 
 impl Card {
+    /// The number under which Windows knows this card until the next restart.
+    pub fn key(&self) -> u64 {
+        (self.luid.HighPart as u32 as u64) << 32 | self.luid.LowPart as u64
+    }
+
     /// The way performance counters spell this card, for example `luid_0x00000000_0x00012345`.
     pub fn counter_name(&self) -> String {
         format!("luid_0x{:08X}_0x{:08X}", self.luid.HighPart as u32, self.luid.LowPart)

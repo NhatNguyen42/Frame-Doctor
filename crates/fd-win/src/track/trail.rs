@@ -17,6 +17,10 @@ pub struct Wait {
     pub to: i64,
     pub tid: u32,
     pub waker: u32,
+    /// Program of the waker, and where the waker's code begins. Noted at that moment, because Windows
+    /// soon gives the number of a finished thread to a new one.
+    pub owner: u32,
+    pub code: u64,
     /// Core on which it was woken.
     pub cpu: u16,
     pub reason: u8,
@@ -26,6 +30,8 @@ pub struct Wait {
 /// What kind of interrupt ended a wait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
+    /// Not known yet: the interrupt was still being handled when the frame was looked at.
+    Unknown,
     Timer,
     Graphics,
     Storage,
@@ -84,15 +90,18 @@ pub struct Input<'a> {
     pub gpu: &'a Spans,
     pub gpu_other: &'a Spans,
     pub disk: &'a Spans,
+    /// Calls in which the presenting thread kept asking the card whether it is done, instead of
+    /// sleeping until then. Oldest first.
+    pub asking: &'a [(i64, i64)],
     pub source: &'a dyn Fn(u16, i64) -> Source,
-    pub who: &'a dyn Fn(u32) -> Who,
+    pub who: &'a dyn Fn(&Wait) -> Who,
     /// A third of a millisecond: longest delay between a finish line and the thread hearing of it.
     pub slack: i64,
 }
 
 const SLEEP: [u8; 2] = [4, 11];
 
-fn last_before<T: Copy>(v: Option<&Vec<T>>, t: i64, start: impl Fn(&T) -> i64) -> Option<T> {
+fn last_before<T: Copy>(v: Option<&[T]>, t: i64, start: impl Fn(&T) -> i64) -> Option<T> {
     let v = v?;
     let i = v.partition_point(|x| start(x) < t);
     v.get(i.checked_sub(1)?).copied()
@@ -100,7 +109,7 @@ fn last_before<T: Copy>(v: Option<&Vec<T>>, t: i64, start: impl Fn(&T) -> i64) -
 
 impl Input<'_> {
     fn running(&self, tid: u32, t: i64) -> Option<(i64, i64)> {
-        last_before(self.runs.get(&tid), t, |r| r.0).filter(|r| r.1 >= t)
+        last_before(self.runs.get(&tid).map(|v| &v[..]), t, |r| r.0).filter(|r| r.1 >= t)
     }
 
     /// A thread of the game that was running at `t`, other than `not`.
@@ -137,7 +146,7 @@ impl Input<'_> {
                 Source::Timer => Kind::Pause,
                 Source::Storage => Kind::Disk,
                 // Without work of ours on the card, a graphics interrupt is the screen's refresh.
-                Source::Graphics => on_card().unwrap_or(Kind::Pause),
+                Source::Graphics | Source::Unknown => on_card().unwrap_or(Kind::Pause),
                 Source::Driver(r) => Kind::Driver(r),
             };
         }
@@ -145,7 +154,7 @@ impl Input<'_> {
         if covered(self.disk) {
             return Kind::Disk;
         }
-        match (self.who)(w.waker) {
+        match (self.who)(w) {
             // A picture is only taken when the screen is ready for it.
             Who::Compositor => Kind::Pause,
             Who::Graphics => on_card().unwrap_or(Kind::Pause),
@@ -177,19 +186,29 @@ impl Input<'_> {
                 break;
             }
             if let Some(r) = self.running(tid, t) {
-                t = push(r.0, t, Kind::Run(tid));
                 jumps = 0;
+                let asked = if tid == self.presenter { last_before(Some(self.asking), t + 1, |c| c.1).filter(|c| c.1 > r.0) } else { None };
+                if let Some((_, done)) = asked
+                    && let Some(s) = self.gpu.at(done, self.slack)
+                {
+                    push(done, t, Kind::Run(tid));
+                    t = push(s.0, done, Kind::Gpu);
+                    tid = self.anyone_running(t, 0).unwrap_or(self.presenter);
+                    continue;
+                }
+                t = push(r.0, t, Kind::Run(tid));
                 continue;
             }
-            let Some(w) = last_before(self.waits.get(&tid), t, |w| w.from).filter(|w| w.to >= t) else {
+            let waits = self.waits.get(&tid).map(|v| &v[..]);
+            let Some(w) = last_before(waits, t, |w| w.from).filter(|w| w.to >= t) else {
                 // A thread that did not exist yet, or events that got lost.
                 if tid != self.presenter && jumps < 8 {
                     tid = self.presenter;
                     jumps += 1;
                     continue;
                 }
-                let run = last_before(self.runs.get(&tid), t, |r| r.0).map_or(self.lo, |r| r.1);
-                let wait = last_before(self.waits.get(&tid), t, |w| w.from).map_or(self.lo, |w| w.to);
+                let run = last_before(self.runs.get(&tid).map(|v| &v[..]), t, |r| r.0).map_or(self.lo, |r| r.1);
+                let wait = last_before(waits, t, |w| w.from).map_or(self.lo, |w| w.to);
                 t = push(run.max(wait).min(t - 1), t, Kind::Unknown);
                 jumps = 0;
                 continue;
@@ -198,7 +217,7 @@ impl Input<'_> {
                 t = push(w.ready.max(w.from), t, Kind::Starved(tid));
                 continue;
             }
-            let fault = last_before(self.faults.get(&tid), t, |f| f.0).is_some_and(|f| f.1 + self.slack >= w.ready || f.1 > t);
+            let fault = last_before(self.faults.get(&tid).map(|v| &v[..]), t, |f| f.0).is_some_and(|f| f.1 + self.slack >= w.ready || f.1 > t);
             if fault {
                 t = push(w.from, t, Kind::Paging);
                 jumps = 0;
@@ -255,6 +274,7 @@ mod tests {
         faults: FastMap<u32, Vec<(i64, i64)>>,
         gpu: Vec<(i64, i64)>,
         disk: Vec<(i64, i64)>,
+        asking: Vec<(i64, i64)>,
     }
 
     impl Scene {
@@ -263,7 +283,7 @@ mod tests {
             self
         }
         fn wait(mut self, tid: u32, from: i64, ready: i64, to: i64, waker: u32) -> Self {
-            self.waits.entry(tid).or_default().push(Wait { from, ready, to, tid, waker, by_driver: waker == 0, reason: 6, cpu: 0 });
+            self.waits.entry(tid).or_default().push(Wait { from, ready, to, tid, waker, by_driver: waker == 0, reason: 6, ..Default::default() });
             self
         }
         fn walk(&self, hi: i64, source: Source) -> Vec<(i64, i64, Kind)> {
@@ -278,13 +298,14 @@ mod tests {
                 gpu: &whole(&self.gpu),
                 gpu_other: &Spans::default(),
                 disk: &whole(&self.disk),
+                asking: &self.asking,
                 source: &|_, _| source,
-                who: &|t| match t {
+                who: &|w| match w.waker {
                     4 => Who::Program(4),
                     0..100 => Who::Program(77),
                     DWM => Who::Compositor,
                     CARD => Who::Graphics,
-                    _ => Who::Program(t),
+                    t => Who::Program(t),
                 },
                 slack: 3,
             }
@@ -313,6 +334,25 @@ mod tests {
         s.gpu.push((0, 98));
         let s = s.run(MAIN, 0, 20).wait(MAIN, 20, 49, 50, 0).run(MAIN, 50, 60).wait(MAIN, 60, 99, 99, 0).run(MAIN, 99, 100);
         assert_eq!(s.walk(100, Source::Graphics), [(0, 99, Kind::Gpu), (99, 100, Kind::Run(MAIN))]);
+    }
+
+    #[test]
+    fn asking_the_card_again_and_again_is_waiting_for_it() {
+        // The thread never sleeps: from 20 to 70 the driver asks whether the card is done.
+        let mut s = Scene::default().run(MAIN, 0, 100);
+        s.gpu.push((15, 71));
+        s.asking.push((20, 70));
+        assert_eq!(s.walk(100, Source::Timer), [(0, 15, Kind::Run(MAIN)), (15, 70, Kind::Gpu), (70, 100, Kind::Run(MAIN))]);
+        // The same call seen from its very end.
+        assert_eq!(s.walk(70, Source::Timer), [(0, 15, Kind::Run(MAIN)), (15, 70, Kind::Gpu)]);
+    }
+
+    #[test]
+    fn an_interrupt_still_being_handled_may_be_the_card() {
+        let mut s = Scene::default().run(MAIN, 0, 10).wait(MAIN, 10, 90, 90, 0).run(MAIN, 90, 100);
+        assert_eq!(s.walk(100, Source::Unknown)[1], (10, 90, Kind::Pause));
+        s.gpu.push((10, 89));
+        assert_eq!(s.walk(100, Source::Unknown)[1], (10, 90, Kind::Gpu));
     }
 
     #[test]
@@ -367,7 +407,7 @@ mod tests {
         // The helper starts at 15, sleeps, and wakes the main thread.
         let s = Scene::default().run(MAIN, 0, 16).wait(MAIN, 16, 90, 90, WORKER).run(MAIN, 90, 100);
         let mut s = s.run(WORKER, 15, 20).run(WORKER, 88, 91);
-        s.waits.entry(WORKER).or_default().push(Wait { from: 20, ready: 88, to: 88, tid: WORKER, waker: 0, by_driver: true, reason: 4, cpu: 0 });
+        s.waits.entry(WORKER).or_default().push(Wait { from: 20, ready: 88, to: 88, tid: WORKER, by_driver: true, reason: 4, ..Default::default() });
         assert_eq!(
             s.walk(100, Source::Timer),
             [

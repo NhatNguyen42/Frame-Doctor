@@ -392,6 +392,12 @@ impl Tracker {
         }
     }
 
+    fn call_done(&mut self, tid: u32, t: i64) {
+        if let Some(s) = self.sched.as_mut() {
+            s.present_done(tid, t);
+        }
+    }
+
     fn frame_started(&mut self, chain: u64, tid: u32, t: i64, runtime: Runtime) {
         let (Some(r), Some(s)) = (self.rec.as_mut(), self.sched.as_mut()) else { return };
         s.note_present(tid, t);
@@ -620,7 +626,10 @@ impl Sink for Tracker {
                     let f = self.dec.fields(ev, &["pIDXGISwapChain", "Flags", "SyncInterval"]);
                     self.present.runtime_start(Runtime::Dxgi, ev.pid(), ev.tid(), t, ev.num(f[0]), ev.num(f[1]) as u32, ev.num(f[2]) as i32);
                 }
-                43 | 56 => self.present.runtime_stop(Runtime::Dxgi, ev.tid(), t, ev.u32_at(0)),
+                43 | 56 => {
+                    self.present.runtime_stop(Runtime::Dxgi, ev.tid(), t, ev.u32_at(0));
+                    self.call_done(ev.tid(), t);
+                }
                 _ => {}
             },
             0x783aca0a => match ev.id() {
@@ -631,7 +640,10 @@ impl Sink for Tracker {
                     let sync = if flags & 0x100 != 0 { 0 } else { -1 };
                     self.present.runtime_start(Runtime::D3d9, ev.pid(), ev.tid(), t, ev.num(f[0]), 0, sync);
                 }
-                2 => self.present.runtime_stop(Runtime::D3d9, ev.tid(), t, ev.u32_at(0)),
+                2 => {
+                    self.present.runtime_stop(Runtime::D3d9, ev.tid(), t, ev.u32_at(0));
+                    self.call_done(ev.tid(), t);
+                }
                 _ => {}
             },
             0x8c416c79 => self.window_manager(ev),

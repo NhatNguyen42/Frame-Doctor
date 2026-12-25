@@ -1,5 +1,6 @@
 //! Runs a recording: joins the trace, the once-a-second readings and the player's marks.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -11,6 +12,7 @@ use fd_core::stats::median;
 use windows_sys::Win32::Foundation::FILETIME;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
+use crate::cardmeter::{CardMeter, Reading, busiest_card, card_use};
 use crate::etw::providers;
 use crate::etw::session::Trace;
 use crate::sensors::{Sensors, foreground};
@@ -46,6 +48,11 @@ struct Sensed {
     /// Changes of the window in front: (time, is it the game?)
     focus: Vec<(i64, bool)>,
     card: Option<usize>,
+    /// Who used the graphics cards, five times a second.
+    used: Vec<Reading>,
+    names: HashMap<u32, String>,
+    /// Number of the game's card in those readings.
+    card_key: Option<u64>,
     title: String,
     size: (i32, i32),
     screen: String,
@@ -78,6 +85,7 @@ pub fn own_cpu_seconds() -> f64 {
 fn sense(pid: u32, ping: bool, start: Arc<AtomicI64>, halt: Arc<AtomicBool>, latest: Arc<Mutex<Option<Second>>>) -> Sensed {
     let mut out = Sensed::default();
     let mut s = Sensors::new(pid, ping);
+    let mut meter = CardMeter::new();
     let freq = qpc_freq();
     let mut in_front = None;
     // The first reading only sets the starting point for rates.
@@ -87,6 +95,9 @@ fn sense(pid: u32, ping: bool, start: Arc<AtomicI64>, halt: Arc<AtomicBool>, lat
         let t0 = start.load(Relaxed);
         if t0 == 0 {
             continue;
+        }
+        if let Some(m) = meter.as_mut().filter(|m| m.age() >= 0.19) {
+            out.used.push(m.read());
         }
         let now = qpc_now();
         let game = foreground().is_some_and(|f| f.pid == pid);
@@ -117,6 +128,8 @@ fn sense(pid: u32, ping: bool, start: Arc<AtomicI64>, halt: Arc<AtomicBool>, lat
         }
     }
     out.card = s.game_card;
+    out.card_key = s.game_card.and_then(|i| s.cards.cards.get(i)).map(|c| c.key()).or_else(|| busiest_card(&out.used, pid));
+    out.names = meter.map(|m| m.names).unwrap_or_default();
     out
 }
 
@@ -183,6 +196,8 @@ fn join(pid: u32, raw: Raw, sensed: Sensed, system: &SystemInfo) -> Recording {
     let seconds = sec(raw.end).max(0.0);
     let mut r = Recording { format: FORMAT, app: env!("CARGO_PKG_VERSION").into(), seconds, system: system.clone(), ..Default::default() };
 
+    let used = |lo: i64, hi: i64, whole: bool| card_use(&sensed.used, lo, hi, whole, sensed.card_key?, pid, &sensed.names);
+
     // Each second of the trace gets the reading taken at its end.
     let mut spill = raw.spill.iter().peekable();
     let mut spilled = 0.0;
@@ -195,6 +210,7 @@ fn join(pid: u32, raw: Raw, sensed: Sensed, system: &SystemInfo) -> Recording {
             spilled = spill.next().unwrap().1;
         }
         s.vram_spill_mb = spilled;
+        s.card = used(hi - qpc_freq(), hi, false);
         s.t = t;
         s.b = b;
         r.timeline.push(s);
@@ -207,6 +223,8 @@ fn join(pid: u32, raw: Raw, sensed: Sensed, system: &SystemInfo) -> Recording {
     let focus: Vec<(f64, bool)> = sensed.focus.iter().map(|(t, on)| (sec(*t), *on)).filter(|f| f.0 > 0.0 && f.0 <= seconds).collect();
     for s in &mut r.spikes {
         let from = s.t - s.ms as f64 / 1000.0;
+        let tick = |t: f64| raw.t0 + (t * freq) as i64;
+        s.card = used(tick(from), tick(s.t + 0.05), true);
         s.focus_change = focus.iter().any(|f| f.0 > from - 0.4 && f.0 < s.t + 0.6);
         let i = r.frames.partition_point(|f| f.t < s.t - 1e-7);
         let mode = |i: Option<usize>| i.and_then(|i| r.frames.get(i)).map_or(PresentMode::Unknown, |f| f.mode);
