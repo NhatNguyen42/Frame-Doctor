@@ -590,6 +590,9 @@ pub struct Recording {
     /// Moments the player pressed the "that felt bad" key.
     pub marks: Vec<f64>,
     pub net: NetInfo,
+    /// Programs that held the most RAM, in megabytes.
+    #[serde(default)]
+    pub ram_users: Vec<Share>,
     /// Measurements Windows had to throw away because the PC was too busy.
     pub lost: u64,
     /// Percent of all cores this app used while recording.
