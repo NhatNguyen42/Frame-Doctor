@@ -1,7 +1,7 @@
 //! What is kept between two starts: settings and recordings, in `%LOCALAPPDATA%\FrameDoctor`.
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use fd_core::model::Recording;
@@ -228,6 +228,7 @@ impl Library {
 /// Saves an image as a PNG file.
 #[cfg(debug_assertions)]
 pub fn save_png(path: &Path, img: &egui::ColorImage) -> Result<(), String> {
+    use std::io::Write;
     let mut out = Vec::new();
     let mut e = png::Encoder::new(&mut out, img.width() as u32, img.height() as u32);
     e.set_color(png::ColorType::Rgba);

@@ -195,3 +195,52 @@ pub fn memory_text(before: f32, after: f32) -> String {
         format!("There was hardly any RAM to free. {} are free", gb(after))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::Duration;
+
+    /// Everything a job says until its last word.
+    fn hear(rx: &Receiver<News>) -> Vec<Done> {
+        let mut v = Vec::new();
+        while let Ok(News::Job(d)) = rx.recv_timeout(Duration::from_secs(20)) {
+            let last = matches!(d, Done::Ready | Done::Undone(_));
+            v.push(d);
+            if last {
+                break;
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn prepares_only_what_the_plan_names_and_takes_it_back() {
+        let dir = std::env::temp_dir().join(format!("fd-jobs-{}", std::process::id()));
+        // Two programs of this test: one is slowed down, the other one is nobody's business.
+        let start = || std::process::Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let (mut a, mut b) = (start(), start());
+        let all = prep::running(&[], Duration::from_millis(50));
+        let mut r = all.into_iter().find(|r| r.pids.iter().any(|p| p.0 == a.id())).unwrap();
+        r.pids.retain(|p| p.0 == a.id());
+        let (tx, rx) = channel();
+        let jobs = Jobs::new(tx, || {}, &dir);
+        jobs.prepare(Plan { programs: vec![(r, Choice::Slow)], ..Default::default() });
+        let v = hear(&rx);
+        assert!(matches!(&v[..], [Done::Step(s), Done::Ready] if s.ok && s.text.contains("gets only what the game leaves over")), "{} steps", v.len());
+        let c = jobs.changes();
+        assert_eq!(c.slowed.iter().map(|s| s.pid).collect::<Vec<_>>(), [a.id()]);
+        assert!(c.closed.is_empty() && c.plan.is_none() && c.services.is_empty());
+        assert_eq!(c.summary(), "1 slowed down");
+        jobs.undo(true);
+        assert!(matches!(&hear(&rx)[..], [Done::Undone(p)] if p.is_empty()));
+        assert!(jobs.changes().is_empty());
+        for p in [&mut a, &mut b] {
+            assert!(p.try_wait().unwrap().is_none(), "still running");
+            let _ = p.kill();
+            let _ = p.wait();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
