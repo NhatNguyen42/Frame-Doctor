@@ -1,6 +1,7 @@
 //! Work the player starts from the check-up and preparation pages. Each runs beside the window and
 //! reports back when it is done.
 
+use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
@@ -9,7 +10,7 @@ use fd_core::model::SystemInfo;
 use fd_core::prep::{Before, Changes, Choice, Running};
 use fd_core::report::Setting;
 use fd_win::prep::{self, Closed, Session};
-use fd_win::{facts, system};
+use fd_win::{desk, facts, system};
 
 use crate::engine::News;
 
@@ -32,6 +33,8 @@ pub enum Done {
     Memory { before: f32, after: f32 },
     Setting(Result<Before, String>),
     SettingBack(Setting, Result<(), String>),
+    /// A recording to open, or none if the player changed their mind.
+    File(Option<PathBuf>),
 }
 
 #[derive(Clone)]
@@ -85,6 +88,11 @@ impl Jobs {
         let r = f(&mut s);
         *self.changes.lock().unwrap() = s.changes.clone();
         r
+    }
+
+    /// Lets the player choose a recording that came from somewhere else.
+    pub fn choose_recording(&self) {
+        self.run("choose", |_| Some(Done::File(desk::choose_file("Open a recording", "Recordings of Frame Doctor (*.fdrec)", "*.fdrec"))));
     }
 
     /// The PC is being shut down. A job that is busy keeps its list for the next time.

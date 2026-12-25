@@ -19,6 +19,8 @@ pub struct History {
     pair: Option<Box<Pair>>,
     /// About to be deleted, after asking.
     drop: Vec<String>,
+    /// The window for choosing a file is open.
+    pub choosing: bool,
 }
 
 struct Pair {
@@ -106,6 +108,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     if button(ui, Kind::Primary, "", "Make the first one").clicked() {
                         app.page = Page::Home;
                     }
+                    open_button(app, ui);
                 });
             });
             return;
@@ -121,7 +124,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     ui.label(small(format!("{n} chosen")));
                 }
             },
-            |ui| away = n > 0 && button(ui, Kind::Quiet, sign::DELETE, if n == 1 { "Delete it" } else { "Delete them" }).clicked(),
+            |ui| {
+                open_button(app, ui);
+                away = n > 0 && button(ui, Kind::Quiet, sign::DELETE, if n == 1 { "Delete it" } else { "Delete them" }).clicked();
+            },
         );
         if both {
             start_compare(app);
@@ -150,6 +156,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         app.show_item(&i);
     }
     ask_delete(app, ui);
+}
+
+fn open_button(app: &mut App, ui: &mut Ui) {
+    ui.add_enabled_ui(!app.history.choosing, |ui| {
+        if button(ui, Kind::Normal, sign::FOLDER, "Open a file").on_hover_text("Opens a recording that somebody else saved with \"Everything, for Frame Doctor\"").clicked() {
+            app.history.choosing = true;
+            app.jobs.choose_recording();
+        }
+    });
 }
 
 fn ask_delete(app: &mut App, ui: &mut Ui) {

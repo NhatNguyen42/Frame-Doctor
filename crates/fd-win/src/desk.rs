@@ -9,17 +9,18 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Media::Audio::*;
-use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree, CoUninitialize};
 use windows_sys::Win32::System::Threading::{
     CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, GetCurrentThreadId, INFINITE, OpenEventW, SetEvent, WaitForSingleObject,
 };
+use windows_sys::Win32::UI::Controls::Dialogs::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use crate::util::{last_error, wide};
+use crate::util::{from_wide, last_error, wide};
 use crate::{prep, windows};
 
 // ----- shortcuts -----
@@ -355,6 +356,35 @@ pub fn data_folder() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").map_or_else(|| PathBuf::from("."), PathBuf::from).join("FrameDoctor")
 }
 
+/// Lets the player choose a file, starting in the downloads. Waits until that is done, so not for
+/// the thread of the window.
+pub fn choose_file(title: &str, kind: &str, endings: &str) -> Option<PathBuf> {
+    // Name and pattern of each kind, all in one text with a zero after each.
+    let filter: Vec<u16> = format!("{kind}\0{endings}\0").encode_utf16().chain([0]).collect();
+    let (title, start) = (wide(title), wide(&downloads().display().to_string()));
+    let mut path = [0u16; 4096];
+    let mut o = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        lpstrFilter: filter.as_ptr(),
+        lpstrFile: path.as_mut_ptr(),
+        nMaxFile: path.len() as u32,
+        lpstrInitialDir: start.as_ptr(),
+        lpstrTitle: title.as_ptr(),
+        Flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT,
+        ..Default::default()
+    };
+    // SAFETY: every text above lives until the end of this function.
+    let ok = unsafe {
+        let com = CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32);
+        let ok = GetOpenFileNameW(&mut o) != 0;
+        if com >= 0 {
+            CoUninitialize();
+        }
+        ok
+    };
+    ok.then(|| PathBuf::from(from_wide(&path)))
+}
+
 /// Where the player's browser puts its files too.
 pub fn downloads() -> PathBuf {
     let mut p: *mut u16 = std::ptr::null_mut();
@@ -393,7 +423,9 @@ mod tests {
     #[test]
     fn hears_of_a_shutdown() {
         let (tx, rx) = channel();
-        before_shutdown(move || drop(tx.send(())));
+        before_shutdown(move || {
+            let _ = tx.send(());
+        });
         let class = wide("FrameDoctorShutdown");
         // SAFETY: a message to our own window. It only says that the session ends, nothing really ends.
         unsafe {

@@ -135,7 +135,8 @@ pub fn read(path: &Path) -> Result<Recording, String> {
     let b = std::fs::read(path).map_err(|e| e.to_string())?;
     let mut text = Vec::new();
     let b = if b.starts_with(&[0x1f, 0x8b]) {
-        flate2::read::GzDecoder::new(&b[..]).read_to_end(&mut text).map_err(|e| e.to_string())?;
+        // An hour at 500 FPS is about 100 MB. A file that wants far more is not one of ours.
+        flate2::read::GzDecoder::new(&b[..]).take(1 << 30).read_to_end(&mut text).map_err(|e| e.to_string())?;
         &text
     } else {
         &b
@@ -192,6 +193,11 @@ impl Library {
         self.items.sort_by_key(|i| std::cmp::Reverse(i.started));
         self.save();
         Ok(i)
+    }
+
+    /// This very recording, if it is here already.
+    pub fn same(&self, r: &Recording) -> Option<&Item> {
+        self.items.iter().find(|i| i.started == r.started && i.exe == r.game.exe && (i.seconds - r.seconds as f32).abs() < 0.01)
     }
 
     pub fn load(&self, i: &Item) -> Result<Recording, String> {
@@ -256,6 +262,8 @@ mod tests {
         assert_ne!(b.file, c.file);
         assert_eq!(l.load(&a).unwrap(), rec(100));
         assert_eq!(l.before(&b).unwrap().file, a.file);
+        assert_eq!(l.same(&rec(100)).unwrap().file, a.file);
+        assert!(l.same(&rec(300)).is_none());
         // A lost index is made again from the files.
         std::fs::remove_file(d.join("index.json")).unwrap();
         let mut l = Library::open(d.clone());

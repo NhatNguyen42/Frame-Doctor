@@ -170,6 +170,23 @@ impl App {
         }
     }
 
+    /// Takes in a recording from a file and shows it.
+    pub fn open_file(&mut self, path: &std::path::Path) {
+        let r = crate::store::read(path).and_then(|r| match r {
+            r if r.format > fd_core::model::FORMAT => Err("it was made with a newer Frame Doctor".to_string()),
+            r if !r.makes_sense() => Err("the file is damaged".to_string()),
+            r => Ok(r),
+        });
+        let i = r.and_then(|rec| match self.lib.same(&rec) {
+            Some(i) => Ok(i.clone()),
+            None => self.lib.add(&rec, &fd_core::report::diagnose(&rec)),
+        });
+        match i {
+            Ok(i) => self.show_item(&i),
+            Err(e) => self.note(format!("This recording cannot be opened: {e}"), false),
+        }
+    }
+
     /// Something a finding or a check offers to do.
     pub fn act(&mut self, a: &Action) {
         match a {
@@ -265,6 +282,12 @@ impl App {
                     self.checkup.start(&self.jobs);
                 }
                 Done::SettingBack(_, Err(e)) => self.note(format!("That did not work: {e}"), false),
+                Done::File(p) => {
+                    self.history.choosing = false;
+                    if let Some(p) = p {
+                        self.open_file(&p);
+                    }
+                }
             },
         }
     }

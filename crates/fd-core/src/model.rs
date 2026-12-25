@@ -669,6 +669,17 @@ pub struct Recording {
 }
 
 impl Recording {
+    /// False for a damaged or made up file: times that run backwards, or numbers that are none.
+    pub fn makes_sense(&self) -> bool {
+        let fine = |v: f64| v.is_finite() && v.abs() < 1e8;
+        fine(self.seconds)
+            && self.frames.iter().all(|f| fine(f.t) && [f.ms, f.present_ms, f.gpu_ms, f.shown_ms, f.latency_ms].iter().all(|v| fine(*v as f64)))
+            && self.frames.is_sorted_by(|a, b| a.t <= b.t)
+            && self.timeline.iter().all(|s| fine(s.t))
+            && self.spikes.iter().all(|s| fine(s.t))
+            && self.marks.iter().all(|m| fine(*m))
+    }
+
     /// Every other program that is mentioned somewhere.
     pub fn programs(&self) -> BTreeSet<&str> {
         let parts = self.spikes.iter().map(|s| &s.b).chain(self.timeline.iter().map(|s| &s.b)).chain([&self.total]);
@@ -683,6 +694,16 @@ impl Recording {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn damaged_files_are_noticed() {
+        let f = |t, ms| Frame { t, ms, ..Default::default() };
+        let r = |frames| Recording { seconds: 1.0, frames, ..Default::default() };
+        assert!(r(vec![f(0.1, 10.0), f(0.2, 10.0)]).makes_sense());
+        assert!(!r(vec![f(0.2, 10.0), f(0.1, 10.0)]).makes_sense());
+        assert!(!r(vec![f(0.1, f32::INFINITY)]).makes_sense());
+        assert!(!Recording { seconds: f64::NAN, ..Default::default() }.makes_sense());
+    }
 
     #[test]
     fn names_of_games() {

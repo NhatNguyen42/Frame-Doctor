@@ -1,10 +1,11 @@
 //! A finished recording: what held the game back, what to do, and the measurements behind it.
 
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
 use egui::{Align, Layout, Sense, Ui, vec2};
 use fd_core::limits::{CapKind, Limit};
-use fd_core::model::{Recording, Second, Trail};
+use fd_core::model::{Recording, Second, SystemInfo, Trail};
 use fd_core::programs::nice_name;
 use fd_core::report::{Action, Finding, Report, Severity, cause_label, short_card};
 use fd_win::util::local_time;
@@ -33,6 +34,20 @@ pub struct Open {
     note: String,
     /// Scroll to the chart in the next picture.
     to_chart: bool,
+    /// Made on a PC with other parts than this one: which ones.
+    elsewhere: Option<String>,
+}
+
+/// What a recording's PC has inside, if that is not what is in this one.
+fn elsewhere(rec: &Recording) -> Option<String> {
+    static HERE: OnceLock<SystemInfo> = OnceLock::new();
+    let here = HERE.get_or_init(fd_win::system::read);
+    let there = &rec.system;
+    let card = rec.game.gpu.and_then(|i| there.gpus.get(i)).map(|g| short_card(&g.name)).unwrap_or_default();
+    if there.cpu.is_empty() || (there.cpu == here.cpu && (card.is_empty() || here.gpus.iter().any(|g| short_card(&g.name) == card))) {
+        return None;
+    }
+    Some(if card.is_empty() { there.cpu.clone() } else { format!("{} and {card}", there.cpu) })
 }
 
 impl Open {
@@ -44,6 +59,7 @@ impl Open {
             k(a).partial_cmp(&k(b)).unwrap_or(std::cmp::Ordering::Equal)
         });
         Open {
+            elsewhere: elsewhere(&rec),
             view: View::new(rec.seconds),
             note: item.note.clone(),
             item,
@@ -129,7 +145,7 @@ fn draw(o: &mut Open, ui: &mut Ui) -> Option<Wish> {
                 for (w, text, tip) in [
                     (export::What::Page, "Report as a web page", "One file that opens in every browser. Good for asking others for help."),
                     (export::What::Table, "Frame times as a table (CSV)", "One line per frame, for spreadsheets and other tools."),
-                    (export::What::Data, "Everything, for Frame Doctor", "The whole recording. Others can open it by putting it into their recordings folder."),
+                    (export::What::Data, "Everything, for Frame Doctor", "The whole recording. Others can open it on the page Recordings of their Frame Doctor."),
                 ] {
                     if ui.button(text).on_hover_text(tip).clicked() {
                         wish = Some(Wish::Save(w));
@@ -258,14 +274,15 @@ fn headline(o: &mut Open, ui: &mut Ui) -> Option<Wish> {
                         parts::lead(ui, sign::TIP, 16.0, t.link);
                         ui.add(egui::Label::new(txt(format!("First thing to try: {}", x.text), 14.0, t.ink)).wrap());
                     });
-                    if let Some(a) = &x.action {
+                    if let Some(a) = x.action.as_ref().filter(|_| o.elsewhere.is_none()) {
                         ui.add_space(4.0);
                         if button(ui, Kind::Primary, "", action_words(a)).clicked() {
                             wish = Some(Wish::Do(a.clone()));
                         }
                     }
                 }
-                for n in &o.rep.notes {
+                let other = o.elsewhere.as_ref().map(|e| format!("This was recorded on a PC with other parts: {e}."));
+                for n in other.iter().chain(&o.rep.notes) {
                     ui.add_space(4.0);
                     ui.horizontal_top(|ui| {
                         parts::lead(ui, sign::INFO, 13.0, t.ink3);
@@ -329,6 +346,11 @@ fn tiles(o: &Open, ui: &mut Ui) {
     });
 }
 
+/// A possible frame rate. Far above what any screen shows, the exact number means nothing.
+fn reach(fps: f32) -> String {
+    if fps > 1000.0 { "more than 1000 FPS".into() } else { format!("about {fps:.0} FPS") }
+}
+
 /// How often it stuttered. A few seconds say little about a minute.
 pub fn rate(n: usize, seconds: f32) -> String {
     if seconds < 30.0 { format!("in {seconds:.0} seconds") } else { format!("{:.0} a minute", n as f32 / (seconds / 60.0)) }
@@ -344,8 +366,8 @@ fn pace(o: &Open, ui: &mut Ui) {
     card(ui, |ui| {
         chart::pace_bar(ui, &l.shares);
         let text = match l.main() {
-            Some(Limit::Gpu) if l.cpu_fps > l.gpu_fps * 1.1 => format!("The processor alone could reach about {:.0} FPS, so a lighter picture would make the game faster.", l.cpu_fps),
-            Some(Limit::Cpu | Limit::CpuAll) if l.gpu_fps > l.cpu_fps * 1.1 => format!("The graphics card alone could reach about {:.0} FPS. Lower picture settings would hardly help here.", l.gpu_fps),
+            Some(Limit::Gpu) if l.cpu_fps > l.gpu_fps * 1.1 => format!("The processor alone could reach {}, so a lighter picture would make the game faster.", reach(l.cpu_fps)),
+            Some(Limit::Cpu | Limit::CpuAll) if l.gpu_fps > l.cpu_fps * 1.1 => format!("The graphics card alone could reach {}. Lower picture settings would hardly help here.", reach(l.gpu_fps)),
             Some(Limit::Cap) => match l.cap.map(|c| c.kind) {
                 Some(CapKind::VSync | CapKind::VSyncOther) => "The game waits for your screen. That is fine as long as the FPS are high enough for you.".into(),
                 Some(CapKind::VSyncStep(_)) => "The game waits for your screen, but skips refreshes because frames are slightly too slow for it.".into(),
@@ -446,7 +468,7 @@ fn finding(o: &mut Open, ui: &mut Ui, f: &Finding, first: bool) -> Option<Wish> 
                             ui.vertical(|ui| {
                                 ui.set_width(ui.available_width());
                                 ui.label(txt(&x.text, 14.0, t.ink));
-                                if let Some(a) = &x.action {
+                                if let Some(a) = x.action.as_ref().filter(|_| o.elsewhere.is_none()) {
                                     if button_sized(ui, Kind::Normal, "", action_words(a), 28.0, 13.0).clicked() {
                                         wish = Some(Wish::Do(a.clone()));
                                     }
