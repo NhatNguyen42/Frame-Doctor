@@ -108,7 +108,8 @@ pub fn pinned(ms: &[f32]) -> Pinned {
     v.sort_unstable_by(f32::total_cmp);
     let (mut best, mut from, mut a) = (0, 0, 0);
     for b in 0..v.len() {
-        while v[b] - v[a] > (v[a] * 0.04).max(0.5) {
+        // Timers are off by up to half a millisecond, but not when a whole frame takes just one.
+        while v[b] - v[a] > (v[a] * 0.04).max((v[a] * 0.12).min(0.5)) {
             a += 1;
         }
         if b + 1 - a > best {
@@ -118,7 +119,7 @@ pub fn pinned(ms: &[f32]) -> Pinned {
     }
     let ms = median(&v[from..from + best]);
     let n = v.len() as f32;
-    Pinned { ms, share: best as f32 / n, faster: v.partition_point(|x| *x < ms * 0.9 - 0.25) as f32 / n }
+    Pinned { ms, share: best as f32 / n, faster: v.partition_point(|x| *x < ms * 0.9 - (ms * 0.06).min(0.25)) as f32 / n }
 }
 
 /// Frame rates people and games set as limits.
@@ -189,8 +190,12 @@ fn judge(s: &Second, frames: &[Frame], threads: f32, hz: f32, clock: f32) -> Opt
     // Work for the card without a break: nothing else can be the limit. Only a card that has slowed
     // itself down because a frame limit leaves it time looks the same.
     let relaxed = clock < 0.6 && pause >= 0.1 && pin.share >= 0.7 && pin.faster < 0.1;
+    // A usual frame that keeps the card busy from start to end leaves nothing for a limit to hold back.
+    let mut work: Vec<f32> = frames.iter().map(|f| f.gpu_ms).filter(|x| *x > 0.0).collect();
+    work.sort_unstable_by(f32::total_cmp);
+    let filled = card >= 0.8 && work.len() * 2 > frames.len() && median(&work) >= pin.ms * 0.97;
     // Reflex and similar let the game wait a moment on purpose, but the card still sets the pace.
-    if !relaxed && (card >= 0.95 || (card >= 0.88 && pin.share < 0.5)) {
+    if !relaxed && (card >= 0.95 || filled || (card >= 0.88 && pin.share < 0.5)) {
         return Some(Limit::Gpu);
     }
     if pause >= 0.35 || (pause >= 0.06 && pin.share >= 0.5 && pin.faster < 0.2) {
@@ -368,6 +373,36 @@ pub(crate) mod tests {
             b.trail.run_ms = 300.0;
         });
         assert_eq!(l.main(), Some(Limit::Cap));
+    }
+
+    #[test]
+    fn a_thousand_frames_a_second_are_not_a_limit() {
+        let mut r = Recording::default();
+        r.system.threads = 16;
+        r.system.displays.push(DisplayInfo { hz: 240.0, max_hz: 240.0, primary: true, ..Default::default() });
+        let (mut t, mut i) = (0.0f64, 0u32);
+        while t < 5.0 {
+            // Every eighth frame has to wait for the desktop.
+            let ms = if i % 8 == 0 { 2.1 } else { 1.03 + (i % 5) as f32 * 0.01 };
+            t += ms as f64 / 1000.0;
+            r.frames.push(Frame { t, ms, gpu_ms: 1.05, ..Default::default() });
+            i += 1;
+        }
+        r.timeline = (1..=5)
+            .map(|s| {
+                second(s as f64, |b| {
+                    b.gpu_ms = 880.0;
+                    b.trail.pause_ms = 100.0;
+                    b.trail.gpu_ms = 600.0;
+                    b.trail.run_ms = 300.0;
+                })
+            })
+            .collect();
+        assert_eq!(limits(&r, &[true; 5]).main(), Some(Limit::Gpu));
+        // The same with little to do for the card is a limit after all.
+        r.frames.iter_mut().for_each(|f| f.gpu_ms = 0.4);
+        r.timeline.iter_mut().for_each(|s| s.b.gpu_ms = 350.0);
+        assert_eq!(limits(&r, &[true; 5]).main(), Some(Limit::Cap));
     }
 
     #[test]

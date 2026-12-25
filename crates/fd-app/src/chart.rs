@@ -186,6 +186,14 @@ pub fn frames(ui: &mut Ui, v: &mut View, r: &Recording, rep: &Report, picked: &m
     value_axis(ui, plot, 0.0, hi, 4.0, |x| if x == 0.0 { "0".into() } else { format!("{x:.0} ms") });
 
     let p = ui.painter_at(Rect::from_min_max(pos2(plot.left() - 6.0, whole.top()), whole.max));
+    // Parts that do not count, because the player was somewhere else.
+    for (a, b) in rep.away.iter().filter(|(a, b)| *b > v.from && *a < v.to) {
+        let r = Rect::from_x_y_ranges(v.x(plot, *a).max(plot.left())..=v.x(plot, *b).min(plot.right()), plot.y_range());
+        p.rect_filled(r, 0, t.ink3.gamma_multiply(0.13));
+        if r.width() > 74.0 {
+            p.text(pos2(r.center().x, whole.top() + 10.0), Align2::CENTER_CENTER, "not in front", FontId::proportional(11.5), t.ink3);
+        }
+    }
     let cols = squeeze(v, plot, list, |f| f.ms);
     let line: Vec<_> = cols.iter().map(|c| pos2(c.0, y(c.1))).collect();
     let clip = ui.clip_rect();
@@ -275,7 +283,9 @@ pub fn frames(ui: &mut Ui, v: &mut View, r: &Recording, rep: &Report, picked: &m
                     } else {
                         ui.label(strong(ms(f.ms), 15.0));
                         ui.label(small(format!("At {}, the same as {:.0} FPS", clock(f.t), 1000.0 / f.ms.max(0.01))));
-                        if let Some(m) = moment_at(&rep.limits.moments, at) {
+                        if rep.away.iter().any(|(a, b)| at > *a && at <= *b) {
+                            ui.label(txt("Does not count, the game was not in front", 13.5, t.ink2));
+                        } else if let Some(m) = moment_at(&rep.limits.moments, at) {
                             swatch_row(ui, limit_look(m.limit));
                         }
                     }
@@ -317,7 +327,7 @@ pub fn plain(ui: &mut Ui, v: &mut View, list: &[Frame], top: f32, height: f32) {
 }
 
 /// White where it can be read on this colour, otherwise nearly black.
-fn ink_on(c: Color32) -> Color32 {
+pub fn ink_on(c: Color32) -> Color32 {
     let l = |v: u8| {
         let v = v as f32 / 255.0;
         if v <= 0.04 { v / 12.9 } else { ((v + 0.055) / 1.055).powf(2.4) }

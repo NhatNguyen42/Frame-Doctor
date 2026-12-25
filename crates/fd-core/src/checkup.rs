@@ -392,14 +392,21 @@ pub fn judge(f: &Facts) -> Vec<Check> {
     let mut fine = true;
     if y.ram_rated_mhz > 0.0 && y.ram_mhz > 0.0 && y.ram_mhz < y.ram_rated_mhz * 0.95 {
         fine = false;
-        add(
-            "ram-speed",
-            Hardware,
-            Warn,
-            format!("Your RAM runs at {:.0} but is made for {:.0}", y.ram_mhz, y.ram_rated_mhz),
-            "Faster RAM helps most in games held back by the processor, often by 5 to 15%.".into(),
-            vec![tip("Turn on EXPO (AMD) or XMP (Intel) in the BIOS. If the PC becomes unstable, turn it off again.")],
-        );
+        let title = format!("Your RAM runs at {:.0} but is made for {:.0}", y.ram_mhz, y.ram_rated_mhz);
+        if unstable {
+            // Faster RAM is the last thing a PC needs that stops all by itself.
+            let text = "Full speed would help a little in games held back by the processor. But your PC stops without warning at times, and faster RAM can make that worse.";
+            add("ram-speed", Hardware, Tip, title, text.into(), vec![tip("Leave the RAM as it is until the PC runs without stops.")]);
+        } else {
+            add(
+                "ram-speed",
+                Hardware,
+                Warn,
+                title,
+                "Faster RAM helps most in games held back by the processor, often by 5 to 15%.".into(),
+                vec![tip("Turn on EXPO (AMD) or XMP (Intel) in the BIOS. If the PC becomes unstable, turn it off again.")],
+            );
+        }
     }
     if y.ram_sticks == 1 || y.ram_channels == 1 {
         fine = false;
@@ -777,7 +784,11 @@ mod tests {
         assert_eq!(find(&c, "power").status, Status::Bad);
         assert_eq!(find(&c, "recording").status, Status::Warn);
         assert_eq!(find(&c, "game-mode").status, Status::Tip);
-        assert_eq!(find(&c, "ram-speed").status, Status::Warn);
+        // Never faster RAM for a PC that stops by itself.
+        assert_eq!(find(&c, "ram-speed").status, Status::Tip);
+        assert!(!find(&c, "ram-speed").fixes[0].text.contains("EXPO"));
+        let calm = judge(&Facts { log: vec![], ..f.clone() });
+        assert_eq!(find(&calm, "ram-speed").status, Status::Warn);
         assert_eq!(find(&c, "refresh").status, Status::Warn);
         assert!(find(&c, "driver").title.contains("11 months"), "{}", find(&c, "driver").title);
         assert!(find(&c, "stops").title.contains("31 times"));

@@ -7,7 +7,8 @@ use fd_core::model::Recording;
 use fd_core::report::{Report, Severity, cause_label};
 use fd_win::util::local_time;
 
-use crate::pages::report::number_rows;
+use crate::pages::report::{number_rows, rate};
+use crate::chart::ink_on;
 use crate::parts::{clock, ms};
 use crate::store::pack;
 use crate::theme::limit_look;
@@ -21,12 +22,16 @@ pub enum What {
 
 /// Puts the file into the Downloads folder and says where.
 pub fn save(w: What, r: &Recording, rep: &Report) -> Result<PathBuf, String> {
+    save_in(&fd_win::desk::downloads(), w, r, rep)
+}
+
+pub fn save_in(folder: &Path, w: What, r: &Recording, rep: &Report) -> Result<PathBuf, String> {
     let (bytes, ending) = match w {
         What::Page => (html(r, rep).into_bytes(), "html"),
         What::Table => (csv(r).into_bytes(), "csv"),
         What::Data => (pack(&anonymous(r, &std::env::var("USERNAME").unwrap_or_default())?)?, "fdrec"),
     };
-    let p = free_name(&fd_win::desk::downloads(), &file_name(r), ending);
+    let p = free_name(folder, &file_name(r), ending);
     std::fs::write(&p, bytes).map_err(|e| e.to_string())?;
     Ok(p)
 }
@@ -104,7 +109,7 @@ h1{font-size:26px;margin:0;color:var(--ink)} h2{font-size:18px;margin:30px 0 10p
 .head{border-left:5px solid var(--mark)} .head b{font-size:22px;color:var(--ink);display:block;font-weight:600}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px} .tiles .card{margin:0}
 .tiles b{font-size:28px;color:var(--ink);font-weight:600} .tag{font-size:12px;border:1px solid var(--mark);color:var(--ink);border-radius:10px;padding:1px 9px;margin-left:10px;font-weight:400;white-space:nowrap}
-.bar{display:flex;gap:2px;height:28px} .bar div{border-radius:4px;overflow:hidden;font-size:13px;line-height:28px;padding-left:9px;color:#fff;font-weight:600} .bar .dark{color:#0b0b0b}
+.bar{display:flex;gap:2px;height:28px} .bar div{border-radius:4px;overflow:hidden;font-size:13px;line-height:28px;padding-left:9px;font-weight:600}
 .legend span{display:inline-block;margin:8px 18px 0 0;font-size:13.5px} .legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
 ul,ol{margin:6px 0 0;padding-left:22px} table{border-collapse:collapse;width:100%} th{font-weight:400;color:var(--ink3);text-align:left;font-size:13px} td,th{padding:4px 14px 4px 0;vertical-align:top} td{color:var(--ink)} td:first-child{white-space:nowrap}
 .pc{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:20px} .pc td:first-child{color:var(--ink3)}
@@ -140,8 +145,23 @@ fn chart(r: &Recording, rep: &Report) -> String {
     let every = [1.0f64, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0].into_iter().find(|s| end / s <= 10.0).unwrap_or(600.0);
     let mut at = 0.0;
     while at <= end {
-        let _ = write!(s, r#"<text x="{:.1}" y="{:.1}" text-anchor="{}">{}</text>"#, x(at), H - 4.0, if at == 0.0 { "start" } else { "middle" }, clock(at + 0.001));
+        let anchor = if at == 0.0 {
+            "start"
+        } else if x(at) > W - 18.0 {
+            "end"
+        } else {
+            "middle"
+        };
+        let _ = write!(s, r#"<text x="{:.1}" y="{:.1}" text-anchor="{anchor}">{}</text>"#, x(at), H - 4.0, clock(at + 0.001));
         at += every;
+    }
+    // Parts that do not count.
+    for (a, b) in &rep.away {
+        let (a, b) = (x(*a), x(b.min(end)));
+        let _ = write!(s, r#"<rect x="{a:.1}" y="{TOP}" width="{:.1}" height="{}" fill="var(--ink3)" fill-opacity=".13"/>"#, b - a, BOTTOM - TOP);
+        if b - a > 80.0 {
+            let _ = write!(s, r#"<text x="{:.1}" y="14" text-anchor="middle">not in front</text>"#, (a + b) / 2.0);
+        }
     }
     // Longest and shortest frame per column.
     let mut cols: Vec<(f32, f32, f32)> = Vec::new();
@@ -184,7 +204,16 @@ pub fn html(r: &Recording, rep: &Report) -> String {
     let mut h = String::with_capacity(200_000);
     let name = esc(&r.game.name());
     let set = |dark: bool| -> String {
-        let c: String = COLORS.iter().enumerate().map(|(i, c)| format!("--c{i}:{};", if dark { c.1 } else { c.0 })).collect();
+        let c: String = COLORS
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let c = if dark { c.1 } else { c.0 };
+                // Letters on this colour.
+                let ink = egui::Color32::from_hex(c).map_or("#fff", |c| if ink_on(c) == egui::Color32::WHITE { "#fff" } else { "#0b0b0b" });
+                format!("--c{i}:{c};--t{i}:{ink};")
+            })
+            .collect();
         let rest = if dark {
             "--page:#0f1216;--card:#171b22;--line:#272e38;--ink:#eef1f5;--ink2:#aab3bf;--ink3:#8691a0;--serious:#f18a59;"
         } else {
@@ -214,13 +243,13 @@ pub fn html(r: &Recording, rep: &Report) -> String {
         line.push(r.game.api.clone());
     }
     let _ = write!(h, "<h1>{name}</h1><div class=small>{}</div>", esc(&line.join(" · ")));
-    let _ = write!(h, "<div class=\"card head\" style=\"--mark:{}\"><b>{}</b>{}</div>", mark(rep.severity).0, esc(&rep.headline), esc(&rep.summary));
+    let _ = write!(h, "<div class=\"card head\" style=\"--mark:{}\"><b>{}</b>{}{}</div>", mark(rep.severity).0, esc(&rep.headline), esc(&rep.summary), rep.notes.iter().map(|n| format!("<div class=small style=\"margin-top:8px\">{}</div>", esc(n))).collect::<String>());
     let s = &rep.stats;
     h.push_str("<div class=tiles>");
     for (n, v, u, under) in [
         ("Average", format!("{:.0}", s.fps), "FPS", "over the whole recording".to_string()),
         ("Slowest moments", format!("{:.0}", s.low1), "FPS", "the slowest 1% of all frames".into()),
-        ("Stutters", rep.stutters.len().to_string(), "", format!("{:.0} a minute", rep.stutters.len() as f32 / (s.seconds / 60.0).max(0.1))),
+        ("Stutters", rep.stutters.len().to_string(), "", rate(rep.stutters.len(), s.seconds)),
         ("Usual frame", format!("{:.1}", s.median_ms), "ms", "time between two pictures".into()),
     ] {
         let _ = write!(h, "<div class=card>{n}<br><b>{v}</b> {u}<div class=small>{under}</div></div>");
@@ -241,7 +270,7 @@ pub fn html(r: &Recording, rep: &Report) -> String {
         h.push_str("<h2>What set the pace</h2><div class=card><div class=bar>");
         for (i, _, v) in &parts {
             let p = v / sum * 100.0;
-            let _ = write!(h, "<div class=\"{}\" style=\"flex:{p:.1} 0 0;background:{}\">{}</div>", if *i == 3 { "dark" } else { "" }, color(*i), if p >= 6.0 { format!("{p:.0}%") } else { String::new() });
+            let _ = write!(h, "<div style=\"flex:{p:.1} 0 0;background:{};color:var(--t{})\">{}</div>", color(*i), i.min(&6), if p >= 6.0 { format!("{p:.0}%") } else { String::new() });
         }
         h.push_str("</div><div class=legend>");
         for (i, n, v) in &parts {
@@ -263,7 +292,7 @@ pub fn html(r: &Recording, rep: &Report) -> String {
                 h.push_str("</ol>");
             }
             if !f.evidence.is_empty() {
-                h.push_str("<p style=\"margin:10px 0 0;color:var(--ink)\">Measured</p><ul class=small>");
+                h.push_str("<p style=\"margin:10px 0 0;color:var(--ink)\">What was measured</p><ul class=small>");
                 f.evidence.iter().for_each(|x| {
                     let _ = write!(h, "<li>{}</li>", esc(x));
                 });

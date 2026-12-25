@@ -14,6 +14,15 @@ use crate::engine::{Engine, Game, News, Now, Phase, State};
 use crate::jobs::{Done, Jobs};
 use crate::store::{self, Item, Look};
 
+/// Writes all three kinds of files: `FrameDoctor --export <recording.json> <folder>`
+pub fn export(args: &[String]) {
+    let rec: fd_core::model::Recording = serde_json::from_str(&std::fs::read_to_string(&args[0]).unwrap()).unwrap();
+    let rep = fd_core::report::diagnose(&rec);
+    for w in [crate::export::What::Page, crate::export::What::Table, crate::export::What::Data] {
+        crate::export::save_in(std::path::Path::new(&args[1]), w, &rec, &rep).unwrap();
+    }
+}
+
 /// The real thing without anybody at the keyboard: records a program that is already running and
 /// takes a picture of the report. `FrameDoctor --drive <pid> <seconds> <out.png> --data folder`
 struct Drive {
@@ -72,7 +81,7 @@ impl eframe::App for Drive {
                 self.step = 5;
                 picture(ctx, &self.out);
             }
-            _ if at > 100.0 => {
+            _ if at > 45.0 => {
                 println!("gave up in step {} with {:?}", self.step, s.problem);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }

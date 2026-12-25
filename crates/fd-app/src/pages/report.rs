@@ -254,9 +254,9 @@ fn headline(o: &mut Open, ui: &mut Ui) -> Option<Wish> {
                     && let Some(x) = f.fixes.first()
                 {
                     ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
+                    ui.horizontal_top(|ui| {
                         parts::lead(ui, sign::TIP, 16.0, t.link);
-                        ui.label(txt(format!("First thing to try: {}", x.text), 14.0, t.ink));
+                        ui.add(egui::Label::new(txt(format!("First thing to try: {}", x.text), 14.0, t.ink)).wrap());
                     });
                     if let Some(a) = &x.action {
                         ui.add_space(4.0);
@@ -313,7 +313,7 @@ fn tiles(o: &Open, ui: &mut Ui) {
                     if (then - per_minute).abs() < 0.5 { "the same as last time".into() } else { format!("{per_minute:.0} a minute, {then:.0} the last time") }
                 }
                 _ if n == 0 => "smooth from start to end".into(),
-                _ => format!("{per_minute:.0} a minute"),
+                _ => rate(n, s.seconds),
             };
             parts::tile(ui, "Stutters", &n.to_string(), "", &under, "Moments in which a picture came clearly later than the ones before it.");
         }
@@ -326,6 +326,11 @@ fn tiles(o: &Open, ui: &mut Ui) {
             }
         }
     });
+}
+
+/// How often it stuttered. A few seconds say little about a minute.
+pub fn rate(n: usize, seconds: f32) -> String {
+    if seconds < 30.0 { format!("in {seconds:.0} seconds") } else { format!("{:.0} a minute", n as f32 / (seconds / 60.0)) }
 }
 
 fn pace(o: &Open, ui: &mut Ui) {
@@ -344,7 +349,14 @@ fn pace(o: &Open, ui: &mut Ui) {
                 Some(CapKind::VSync | CapKind::VSyncOther) => "The game waits for your screen. That is fine as long as the FPS are high enough for you.".into(),
                 Some(CapKind::VSyncStep(_)) => "The game waits for your screen, but skips refreshes because frames are slightly too slow for it.".into(),
                 Some(CapKind::VariableRefresh) => "The limit sits just below what your screen can show. That is on purpose and good.".into(),
-                _ if l.gpu_fps > 0.0 => format!("Without the limit your PC could reach about {:.0} FPS.", if l.cpu_fps > 0.0 { l.gpu_fps.min(l.cpu_fps) } else { l.gpu_fps }),
+                _ if l.gpu_fps > 0.0 => {
+                    let free = if l.cpu_fps > 0.0 { l.gpu_fps.min(l.cpu_fps) } else { l.gpu_fps };
+                    if free > l.cap.map_or(0.0, |c| c.fps) * 1.15 {
+                        format!("Without the limit your PC could reach about {free:.0} FPS.")
+                    } else {
+                        "The limit is close to what your PC can do, so it hardly holds the game back.".into()
+                    }
+                }
                 _ => "Your PC could go faster, the limit holds the game back on purpose.".into(),
             },
             _ => String::new(),

@@ -25,6 +25,10 @@ fn main() {
         return shots::take(&args[1..]);
     }
     #[cfg(debug_assertions)]
+    if args.first().is_some_and(|a| a == "--export") {
+        return shots::export(&args[1..]);
+    }
+    #[cfg(debug_assertions)]
     if args.first().is_some_and(|a| a == "--drive") {
         return shots::drive(&args[1..]);
     }

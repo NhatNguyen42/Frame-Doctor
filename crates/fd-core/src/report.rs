@@ -87,6 +87,8 @@ pub struct Report {
     pub findings: Vec<Finding>,
     /// What to keep in mind when reading this report.
     pub notes: Vec<String>,
+    /// Parts in which the player was not in the game. They do not count.
+    pub away: Vec<(f64, f64)>,
 }
 
 fn fix(text: impl Into<String>) -> Fix {
@@ -264,10 +266,15 @@ fn fps_finding(c: &Ctx) -> Option<Finding> {
     match main {
         Limit::Gpu => {
             title = "Your graphics card is the limit".to_string();
+            let more = c.hz > 0.0 && s.fps > c.hz * 1.2;
             text = format!(
-                "It worked without a break {} of the time, and the processor had to wait for it. That is normal for a game without a frame limit. More FPS can only come from giving the card less to do.",
-                pct(share)
+                "{} the game was ready and had to wait for the card. That is normal for a game without a frame limit. {}",
+                if share > 0.95 { "All the time".to_string() } else { format!("{} of the time", capital(&pct(share))) },
+                if more { format!("It already makes more pictures than your screen can show ({:.0} a second).", c.hz) } else { "More FPS can only come from giving the card less to do.".into() }
             );
+            if more {
+                fixes.push(fix(format!("Set a frame limit just below {:.0} FPS in the game or the graphics driver. The card then runs cooler and quieter, and frames come more evenly.", c.hz)));
+            }
             evidence.push(format!("The card had work from this game {} of the time", pct(c.gpu_queued())));
             evidence.extend(card_can);
             if l.cpu_fps > s.fps * 1.15 {
@@ -317,7 +324,7 @@ fn fps_finding(c: &Ctx) -> Option<Finding> {
             let y = &c.r.system;
             if y.ram_rated_mhz > 0.0 && y.ram_mhz > 0.0 && y.ram_mhz < y.ram_rated_mhz * 0.95 {
                 fixes.push(fix(format!(
-                    "Your RAM runs at {:.0} but is made for {:.0}. Turn on EXPO or XMP in the BIOS. In games held back by the processor this often gives several percent.",
+                    "Your RAM runs at {:.0} but is made for {:.0}. Turn on EXPO or XMP in the BIOS, unless this PC crashes at times. In games held back by the processor this often gives several percent.",
                     y.ram_mhz, y.ram_rated_mhz
                 )));
             }
@@ -424,7 +431,7 @@ fn fps_finding(c: &Ctx) -> Option<Finding> {
             title = "The game keeps waiting for the disk".to_string();
             text = "Most of the time was spent reading data. This is normal on a loading screen, but not while you play.".to_string();
             sev = sev.max(Severity::Medium);
-            fixes.extend(disk_fixes(c.r));
+            fixes.extend(disk_fixes(c.r, c.play.iter().map(|s| s.b.disk_max_ms).fold(0.0, f32::max)));
         }
         Limit::Memory => {
             title = "Your PC has run out of RAM".to_string();
@@ -486,14 +493,19 @@ fn system_tip(exe: &str) -> Option<&'static str> {
     }
 }
 
-fn disk_fixes(r: &Recording) -> Vec<Fix> {
+/// `slowest` is how long the longest read took, in milliseconds.
+fn disk_fixes(r: &Recording, slowest: f32) -> Vec<Fix> {
     let mut v = Vec::new();
+    let health = "Keep at least 10% of the drive free, and look at its health in the check-up.";
     if r.game.on_hdd {
         v.push(fix(format!("The game is on a hard disk ({}). Move it to an SSD. This makes the biggest difference.", r.game.drive)));
+    } else if slowest > 40.0 {
+        v.push(fix(format!("{} for one read is slow for an SSD. {health}", ms(slowest))).with(Action::Checkup));
     }
+    v.push(fix("Lower texture quality in the game, so that less has to be loaded."));
     v.push(fix("Pause downloads, updates and cloud sync while you play."));
-    if !r.game.on_hdd {
-        v.push(fix("Make sure the drive has at least 10% free space, and look at its health in the check-up.").with(Action::Checkup));
+    if !r.game.on_hdd && slowest <= 40.0 {
+        v.push(fix(health).with(Action::Checkup));
     }
     v
 }
@@ -649,8 +661,7 @@ fn stutter_finding(c: &Ctx, g: &Group, list: &[Stutter]) -> Finding {
             if let Some(f) = spike.and_then(|s| s.b.files.first()) {
                 evidence.push(format!("Slowest read at the worst moment: {} from {}", ms(f.max_ms), file_name(&f.path)));
             }
-            fixes.extend(disk_fixes(r));
-            fixes.push(fix("Lower texture quality, so that less has to be loaded."));
+            fixes.extend(disk_fixes(r, spike.and_then(|s| s.b.files.first()).map_or(0.0, |f| f.max_ms)));
             ("The game stops to load data".into(), format!("{} the game waited for files from the disk before it could go on.", capital(&n)))
         }
         Cause::DiskBusy(p) => {
@@ -845,7 +856,7 @@ fn drop_findings(c: &Ctx, list: &[Drop]) -> Vec<Finding> {
             }
             Why::Loading => {
                 sev = Severity::Low;
-                fixes.extend(disk_fixes(c.r));
+                fixes.extend(disk_fixes(c.r, c.play.iter().map(|s| s.b.disk_max_ms).fold(0.0, f32::max)));
                 ("The game was loading", "The frame rate fell while the game read data from the disk.".into())
             }
             Why::Held(fps) => {
@@ -1204,7 +1215,8 @@ fn summary(c: &Ctx, list: &[Stutter], groups: &[Group]) -> String {
     if real.is_empty() {
         t += "There were no noticeable stutters.";
     } else {
-        t += &format!("There were {} in {}", count(real.len() as u32, "stutter", "stutters"), span(s.seconds));
+        let n = real.len() as u32;
+        t += &format!("There {} {} in {}", if n == 1 { "was" } else { "were" }, count(n, "stutter", "stutters"), span(s.seconds));
         if let Some(g) = groups.iter().find(|g| g.cause != Cause::AltTab && g.cause != Cause::Unknown) {
             let most = if real.len() == 1 { "" } else if g.count as usize * 2 > real.len() { ", most of them " } else { ", the worst " };
             let because = cause_words(&g.cause);
@@ -1331,7 +1343,17 @@ pub fn diagnose(r: &Recording) -> Report {
         _ => (if list.is_empty() { "The game runs smoothly" } else { "The game runs well" }.to_string(), Severity::Good),
     };
     let summary = if c.stats.frames == 0 { String::new() } else { summary(&c, &list, &groups) };
-    Report { headline, summary, severity, limits: c.limits, stats: c.stats, stutters: list, groups, drops, findings, notes }
+    let mut away: Vec<(f64, f64)> = Vec::new();
+    for (i, s) in r.timeline.iter().enumerate().filter(|(i, _)| !counts[*i]) {
+        let from = if i == 0 { 0.0 } else { r.timeline[i - 1].t };
+        // The last one also stands for the rest of a second behind it.
+        let to = if i + 1 == r.timeline.len() { r.seconds.max(s.t) } else { s.t };
+        match away.last_mut() {
+            Some(l) if l.1 == from => l.1 = to,
+            _ => away.push((from, to)),
+        }
+    }
+    Report { headline, summary, severity, limits: c.limits, stats: c.stats, stutters: list, groups, drops, findings, notes, away }
 }
 
 #[cfg(test)]

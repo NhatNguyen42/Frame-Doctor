@@ -198,10 +198,10 @@ impl Worker {
                 self.set(Phase::Armed);
             }
             (Ask::Toggle, Phase::Watching | Phase::Armed) => {
-                let game = self.state.lock().unwrap().game.clone();
-                // Pressed inside a game: that is the one, whatever was found before.
-                let front = sensors::foreground().map(|f| f.pid).filter(|p| *p != std::process::id());
-                match front.filter(|p| self.drawing(*p)).or(game.map(|g| g.pid)) {
+                let game = self.state.lock().unwrap().game.as_ref().map(|g| g.pid);
+                // Pressed inside a game: that is the one, unless the player has said which one it is.
+                let front = sensors::foreground().map(|f| f.pid).filter(|p| self.could_be(*p));
+                match self.chosen.or(front).or(game) {
                     Some(pid) => self.begin(pid),
                     None => {
                         self.sound(Sound::Problem);
@@ -235,9 +235,9 @@ impl Worker {
         }
     }
 
-    /// Is this program putting pictures on the screen?
-    fn drawing(&self, pid: u32) -> bool {
-        self.state.lock().unwrap().programs.iter().any(|g| g.pid == pid && g.fps > 1.0)
+    /// Is this program putting pictures on the screen, and may it be a game?
+    fn could_be(&self, pid: u32) -> bool {
+        self.state.lock().unwrap().programs.iter().any(|g| g.pid == pid && g.fps > 1.0 && g.score >= 0)
     }
 
     // ----- waiting for a game -----
@@ -362,8 +362,10 @@ impl Worker {
     // ----- recording -----
 
     fn begin(&mut self, pid: u32) {
-        if let Some(g) = self.state.lock().unwrap().programs.iter().find(|g| g.pid == pid).cloned() {
-            self.state.lock().unwrap().game = Some(g);
+        // Two statements on purpose: the lock of the first must be gone before the second.
+        let g = self.state.lock().unwrap().programs.iter().find(|g| g.pid == pid).cloned();
+        if g.is_some() {
+            self.state.lock().unwrap().game = g;
         }
         self.set(Phase::Starting);
         if let Some(w) = self.watcher.take() {
