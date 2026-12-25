@@ -14,7 +14,7 @@ use crate::app::{App, Page};
 use crate::chart::{self, Line, View};
 use crate::export;
 use crate::pages::history;
-use crate::parts::{self, Kind, badge, body, button, button_sized, card, card_with, clock, columns, icon, ms, page, section, severity_look, sign, small, strong, txt};
+use crate::parts::{self, Kind, badge, body, button, button_sized, card, card_with, clock, columns, icon, length, ms, page, section, severity_look, sign, small, strong, txt};
 use crate::store::Item;
 use crate::theme::t;
 
@@ -233,7 +233,7 @@ fn before_text(b: &Item) -> String {
 }
 
 fn facts_line(r: &Recording, day: &str, time: &str) -> String {
-    let mut v = vec![format!("{day}, {time}"), format!("{} long", clock(r.seconds))];
+    let mut v = vec![format!("{day}, {time}"), format!("{} long", length(r.seconds))];
     if r.game.width > 0 {
         v.push(format!("{} × {}", r.game.width, r.game.height));
     }
@@ -365,7 +365,9 @@ fn pace(o: &Open, ui: &mut Ui) {
     section(ui, "What set the pace");
     card(ui, |ui| {
         chart::pace_bar(ui, &l.shares);
+        let shared = o.rep.findings.iter().any(|f| f.id == "gpu-shared");
         let text = match l.main() {
+            Some(Limit::Gpu) if shared => "Other programs used the card at the same time. Close them first, before you lower any picture settings.".into(),
             Some(Limit::Gpu) if l.cpu_fps > l.gpu_fps * 1.1 => format!("The processor alone could reach {}, so a lighter picture would make the game faster.", reach(l.cpu_fps)),
             Some(Limit::Cpu | Limit::CpuAll) if l.gpu_fps > l.cpu_fps * 1.1 => format!("The graphics card alone could reach {}. Lower picture settings would hardly help here.", reach(l.gpu_fps)),
             Some(Limit::Cap) => match l.cap.map(|c| c.kind) {

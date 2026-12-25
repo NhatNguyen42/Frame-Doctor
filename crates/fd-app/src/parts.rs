@@ -420,6 +420,11 @@ pub fn clock(s: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
+/// How long something took, rounded like the seconds in the texts.
+pub fn length(s: f64) -> String {
+    clock(s.round())
+}
+
 pub fn ms(x: f32) -> String {
     if x < 0.05 {
         return "0 ms".into();

@@ -9,7 +9,7 @@ use fd_win::util::local_time;
 
 use crate::pages::report::{number_rows, rate};
 use crate::chart::ink_on;
-use crate::parts::{clock, ms};
+use crate::parts::{clock, length, ms};
 use crate::store::pack;
 use crate::theme::limit_look;
 
@@ -236,7 +236,7 @@ pub fn html(r: &Recording, rep: &Report) -> String {
         Severity::Info => ("#338ced", "Good to know"),
         Severity::Good => ("#0aac23", "Good"),
     };
-    let mut line = vec![format!("{day}, {time}"), format!("{} long", clock(r.seconds))];
+    let mut line = vec![format!("{day}, {time}"), format!("{} long", length(r.seconds))];
     if r.game.width > 0 {
         line.push(format!("{} × {}", r.game.width, r.game.height));
     }

@@ -9,7 +9,7 @@ use fd_win::util::local_time;
 
 use crate::app::{App, Page};
 use crate::chart::{self, View};
-use crate::parts::{self, Kind, body, button, button_sized, card, clock, icon, ms, page, section, severity_look, sign, small, strong, txt};
+use crate::parts::{self, Kind, body, button, button_sized, card, length, icon, ms, page, section, severity_look, sign, small, strong, txt};
 use crate::store::Item;
 use crate::theme::{font, icons, limit_look, semi, t};
 
@@ -77,7 +77,7 @@ pub fn row(ui: &mut Ui, i: &Item, pick: Option<&mut bool>) -> Response {
         j.wrap = egui::text::TextWrapping::truncate_at_width(text_room);
         ui.painter().layout_job(j)
     };
-    let a = line(format!("{}  ·  {day}, {time}  ·  {}{}", i.name, clock(i.seconds as f64), if i.note.is_empty() { String::new() } else { format!("  ·  {}", i.note) }), font(13.0), t.ink2);
+    let a = line(format!("{}  ·  {day}, {time}  ·  {}{}", i.name, length(i.seconds as f64), if i.note.is_empty() { String::new() } else { format!("  ·  {}", i.note) }), font(13.0), t.ink2);
     let b = line(i.headline.clone(), FontId::new(15.0, semi()), t.ink);
     p.galley(pos2(x, rect.top() + 11.0), b, t.ink);
     p.galley(pos2(x, rect.top() + 33.0), a, t.ink2);
