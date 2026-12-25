@@ -1,8 +1,11 @@
 //! The windows on the desktop, and whose they are.
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_CAPTION_COLOR, DWMWA_CLOAKED, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmGetWindowAttribute, DwmSetWindowAttribute,
+};
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromWindow};
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::util::from_wide;
@@ -16,6 +19,26 @@ pub struct Window {
     pub height: i32,
     /// Something a person would call a window: visible, with a title, not a helper.
     pub real: bool,
+}
+
+/// Colours the frame of our own window, which must belong to this thread. A dark window on a PC that
+/// is set to light otherwise often keeps a white title bar, with white buttons on it.
+pub fn colour_frame(dark: bool, fill: [u8; 3], text: [u8; 3]) {
+    unsafe extern "system" fn each(h: HWND, look: LPARAM) -> windows_sys::core::BOOL {
+        // SAFETY: `look` is the array below, alive during the call. Each value has four bytes.
+        unsafe {
+            let look = &*(look as *const [u32; 3]);
+            // Windows 10 only knows the first one, and turns down the others.
+            for (what, value) in [DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR].into_iter().zip(look) {
+                DwmSetWindowAttribute(h, what as u32, value as *const u32 as *const _, 4);
+            }
+        }
+        1
+    }
+    let number = |c: [u8; 3]| u32::from_le_bytes([c[0], c[1], c[2], 0]);
+    let look = [dark as u32, number(fill), number(text)];
+    // SAFETY: calls the function above for each window of this thread, before it returns.
+    unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(each), &look as *const [u32; 3] as LPARAM) };
 }
 
 /// Every top-level window. Reads only what the window manager itself knows; the programs behind

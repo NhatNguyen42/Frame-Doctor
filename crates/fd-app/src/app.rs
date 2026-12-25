@@ -128,6 +128,8 @@ impl App {
             Look::Windows => ctx.system_theme() == Some(egui::Theme::Light),
         };
         theme::apply(ctx, light);
+        let rgb = |c: egui::Color32| [c.r(), c.g(), c.b()];
+        fd_win::windows::colour_frame(!light, rgb(theme::t().rail), rgb(theme::t().ink2));
         ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(if light { egui::SystemTheme::Light } else { egui::SystemTheme::Dark }));
     }
 
