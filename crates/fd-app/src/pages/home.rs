@@ -157,7 +157,7 @@ fn ready(app: &mut App, ui: &mut Ui, s: &State) {
     ui.add_space(10.0);
     ui.horizontal_top(|ui| {
         parts::lead(ui, sign::SHIELD, 15.0, t.good_text);
-        ui.label(small("Safe with anti-cheats: Frame Doctor only reads what Windows measures anyway. It never touches the game, its files or its memory."));
+        ui.label(small("Made with anti-cheats in mind: Frame Doctor only reads what Windows measures anyway. It never touches the game, its files or its memory."));
     });
 
     if let Some(i) = app.lib.items.first().cloned() {

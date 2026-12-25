@@ -100,7 +100,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         section(ui, "About");
         card(ui, |ui| {
             ui.label(txt(format!("{} {}", crate::NAME, env!("CARGO_PKG_VERSION")), 14.0, t.ink));
-            ui.label(body("Reads the measurements Windows makes anyway, the way Intel's PresentMon does. It does not change games, does not look into their memory and draws nothing over them, so anti-cheats have nothing to object to."));
+            ui.label(body("Reads the measurements Windows makes anyway, the way Intel's PresentMon does. It does not change games, does not look into their memory and draws nothing over them. Those are the things anti-cheats look out for."));
             ui.add_space(4.0);
             if parts::link(ui, "Licences of the free software inside").clicked() {
                 let p = app.folder.join("licences.txt");

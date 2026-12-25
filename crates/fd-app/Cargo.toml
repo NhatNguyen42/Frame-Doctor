@@ -18,3 +18,6 @@ eframe = { workspace = true, features = ["glow", "default_fonts", "system_fonts"
 egui.workspace = true
 flate2 = "1"
 png = "0.18"
+
+[build-dependencies]
+winresource = "0.1"
