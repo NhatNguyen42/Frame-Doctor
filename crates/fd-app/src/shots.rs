@@ -1,7 +1,7 @@
 //! Takes pictures of the pages with given recordings, to check how they look. Only in test builds.
 //!
 //! `FrameDoctor --shot <page> <out.png> [--rec file] [--light] [--size WxH] [--scroll n]
-//! [--hover x,y] [--click x,y] [--drag x,y,x,y] [--unfold] [--data folder]`
+//! [--hover x,y] [--click x,y] [--drag x,y,x,y] [--key Tab] [--unfold] [--data folder]`
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Sender, channel};
@@ -249,6 +249,13 @@ impl Shot {
                     script.push((f + 3, press(at(&v), false)));
                     f += 14;
                 }
+                "--key" => {
+                    let key = args.get(i + 1).and_then(|k| egui::Key::from_name(k)).unwrap_or(egui::Key::Tab);
+                    for pressed in [true, false] {
+                        script.push((f, Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }));
+                        f += 2;
+                    }
+                }
                 "--drag" => {
                     let b = pos2(v[2], v[3]);
                     script.push((f, Event::PointerMoved(at(&v))));
@@ -300,6 +307,7 @@ impl eframe::App for Shot {
     }
 
     fn raw_input_hook(&mut self, _: &egui::Context, raw: &mut egui::RawInput) {
+        raw.focused = true;
         // The real pointer must not get into the picture.
         raw.events.retain(|e| !matches!(e, Event::PointerMoved(_) | Event::PointerGone | Event::PointerButton { .. } | Event::MouseWheel { .. }));
         raw.events.extend(self.script.iter().filter(|s| s.0 == self.frame).map(|s| s.1.clone()));

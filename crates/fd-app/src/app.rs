@@ -53,6 +53,8 @@ pub struct App {
     /// The player wants to close the app while things are still changed for a game.
     pub leaving: bool,
     leave: bool,
+    /// Asked to close while a report was being put together: closes once that is saved.
+    after_saving: bool,
     /// Off in test modes, which close without asking.
     pub asks_first: bool,
     unread: bool,
@@ -111,6 +113,7 @@ impl App {
             notes: Vec::new(),
             leaving: false,
             leave: false,
+            after_saving: false,
             asks_first: true,
             unread: false,
         };
@@ -203,6 +206,7 @@ impl App {
                         let i = Item::of(&rec, &rep, String::new());
                         self.open = Some(report::Open::new(i, rec, rep, None));
                         self.note(format!("The recording could not be saved: {e}"), false);
+                        self.after_saving = false;
                     }
                 }
                 self.from = Page::Home;
@@ -354,10 +358,27 @@ impl App {
 
     /// Asks before leaving things changed.
     fn leaving(&mut self, ctx: &egui::Context) {
-        let recording = self.phase() == Phase::Recording;
-        if ctx.input(|i| i.viewport().close_requested()) && self.asks_first && !self.leave && (recording || !self.jobs.changes().is_empty()) {
+        let phase = self.phase();
+        let recording = phase == Phase::Recording;
+        if ctx.input(|i| i.viewport().close_requested()) && self.asks_first && !self.leave && (recording || phase == Phase::Working || !self.jobs.changes().is_empty()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.leaving = true;
+            self.after_saving = phase == Phase::Working;
+            self.leaving = !self.after_saving;
+        }
+        if self.after_saving && phase != Phase::Working {
+            // The engine sends the recording before it changes its phase, so it is here by now.
+            while let Ok(n) = self.news.try_recv() {
+                self.heard(ctx, n);
+            }
+            if std::mem::take(&mut self.after_saving) {
+                self.leave = self.jobs.changes().is_empty();
+                self.leaving = !self.leave;
+            }
+        }
+        if self.after_saving {
+            parts::dialog(ctx, "leaving", "Saving the recording", "Frame Doctor closes as soon as that is done. You find it under Recordings the next time.", |ui| {
+                ui.spinner();
+            });
         }
         if self.leave {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
