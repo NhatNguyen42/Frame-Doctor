@@ -228,9 +228,9 @@ impl Trail {
 pub struct Breakdown {
     /// Length of the stretch.
     pub len_ms: f32,
-    /// The graphics card was working for the game.
+    /// The game had work on the graphics card, running or standing in line there.
     pub gpu_ms: f32,
-    /// The graphics card was working for other programs.
+    /// The same for other programs. Both can wait in line at once, so see [`CardUse`] for who got the time.
     pub gpu_other_ms: f32,
     /// At least one of the game's main threads was running.
     pub cpu_ms: f32,
@@ -383,6 +383,32 @@ impl Breakdown {
     }
 }
 
+/// How the graphics card divided its time, by Windows' own accounting (what Task Manager shows).
+/// Unlike [`Breakdown::gpu_ms`] this leaves out work that only stands in line.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CardUse {
+    pub len_ms: f32,
+    pub game_ms: f32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<Share>,
+}
+
+impl CardUse {
+    pub fn others_ms(&self) -> f32 {
+        self.others.iter().map(|o| o.ms).sum()
+    }
+
+    /// Share of the stretch, 0 to 1.
+    pub fn frac(&self, ms: f32) -> f32 {
+        if self.len_ms <= 0.0 { 0.0 } else { (ms / self.len_ms).clamp(0.0, 1.0) }
+    }
+
+    /// What one program took, 0 to 1.
+    pub fn share_of(&self, name: &str) -> f32 {
+        self.frac(self.others.iter().filter(|o| o.name == name).map(|o| o.ms).sum())
+    }
+}
+
 /// One graphics card at one moment.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct GpuSample {
@@ -440,6 +466,9 @@ pub struct Second {
     /// Busiest disk, percent of time in use.
     pub disk_busy: f32,
     pub gpus: Vec<GpuSample>,
+    /// Who the game's graphics card worked for. None where Windows does not tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<CardUse>,
     /// Round trip to your router and to the internet; -1 = no answer.
     pub ping_router_ms: f32,
     pub ping_net_ms: f32,
@@ -455,6 +484,9 @@ pub struct Spike {
     /// What a frame normally took around that time.
     pub normal_ms: f32,
     pub b: Breakdown,
+    /// Who the graphics card worked for around that time. Covers a little more than the frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<CardUse>,
     /// Programs that started just before or during it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub started: Vec<String>,

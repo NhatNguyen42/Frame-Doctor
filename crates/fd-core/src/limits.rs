@@ -152,15 +152,17 @@ fn name_cap(fps: f32, hz: f32, vsync: f32) -> CapKind {
     CapKind::Limiter
 }
 
-/// The verdict for one second.
-fn judge(s: &Second, frames: &[Frame], threads: f32, hz: f32) -> Option<Limit> {
+/// The verdict for one second. `clock` is how fast the graphics card ran, 1 being its best.
+fn judge(s: &Second, frames: &[Frame], threads: f32, hz: f32, clock: f32) -> Option<Limit> {
     let b = &s.b;
     if frames.len() < 5 || b.len_ms <= 0.0 {
         return None;
     }
     let ms: Vec<f32> = frames.iter().map(|f| f.ms).collect();
     let pin = pinned(&ms);
-    let card = b.frac(b.gpu_ms + b.gpu_other_ms);
+    // Only the game's own work counts. Another program that fills the card does not hold up a game
+    // that hardly uses it.
+    let card = b.frac(b.gpu_ms);
     let game = b.game_cpu_ms / (b.len_ms * threads);
     let others = b.other_cpu_ms / (b.len_ms * threads);
     let t = &b.trail;
@@ -182,10 +184,17 @@ fn judge(s: &Second, frames: &[Frame], threads: f32, hz: f32) -> Option<Limit> {
     }
     let f = |x: f32| t.frac(x);
     let (pause, run) = (f(t.pause_ms), f(t.run_ms));
+    // Work for the card without a break: nothing else can be the limit. Only a card that has slowed
+    // itself down because a frame limit leaves it time looks the same.
+    let relaxed = clock < 0.6 && pause >= 0.1 && pin.share >= 0.7 && pin.faster < 0.1;
+    // Reflex and similar let the game wait a moment on purpose, but the card still sets the pace.
+    if !relaxed && (card >= 0.95 || (card >= 0.88 && pin.share < 0.5)) {
+        return Some(Limit::Gpu);
+    }
     if pause >= 0.35 || (pause >= 0.06 && pin.share >= 0.5 && pin.faster < 0.2) {
         return Some(Limit::Cap);
     }
-    if card >= 0.95 || f(t.gpu_ms + t.gpu_other_ms) >= 0.55 {
+    if f(t.gpu_ms + t.gpu_other_ms) >= 0.55 {
         return Some(Limit::Gpu);
     }
     // Some limiters never rest: they count the time in a loop, which looks like work.
@@ -199,7 +208,8 @@ fn judge(s: &Second, frames: &[Frame], threads: f32, hz: f32) -> Option<Limit> {
         return Some(if paging > disk { Limit::Memory } else { Limit::Disk });
     }
     let full = game + others >= 0.92;
-    if f(t.starved_ms) >= 0.12 || (full && others >= 0.35) {
+    // Busy neighbours alone are not enough: only a game that has to wait for a core is held back.
+    if f(t.starved_ms) >= 0.12 {
         return Some(if others >= game * 0.5 { Limit::Background } else { Limit::CpuAll });
     }
     if run + f(t.starved_ms) >= 0.5 {
@@ -229,6 +239,7 @@ pub fn limits(r: &Recording, counts: &[bool]) -> Limits {
     let mut at = 0;
     let mut capped = Vec::new();
     let mut vsync = (0u32, 0u32);
+    let top_clock = r.game.gpu.and_then(|i| r.system.gpus.get(i)).map_or(0.0, |g| g.max_core_mhz);
     let (mut gpu_time, mut cpu_time) = ((0.0f32, 0u32), (0.0f32, 0u32));
     for (i, s) in r.timeline.iter().enumerate() {
         let from = at;
@@ -237,12 +248,16 @@ pub fn limits(r: &Recording, counts: &[bool]) -> Limits {
         }
         let frames = &r.frames[from..at];
         let play = counts.get(i).copied().unwrap_or(true);
-        let limit = if play { judge(s, frames, threads, hz) } else { None };
+        let clock = r.game.gpu.and_then(|i| s.gpus.get(i)).map_or(0.0, |g| g.core_mhz);
+        let clock = if clock > 0.0 && top_clock > 0.0 { clock / top_clock } else { 1.0 };
+        let limit = if play { judge(s, frames, threads, hz, clock) } else { None };
         let fps = if s.b.len_ms > 0.0 { frames.len() as f32 * 1000.0 / s.b.len_ms } else { 0.0 };
         out.moments.push(Moment { t: s.t, fps, limit });
         let n = frames.len() as u32;
         if limit.is_some() && s.b.gpu_ms > 0.0 {
-            gpu_time = (gpu_time.0 + s.b.gpu_ms, gpu_time.1 + n);
+            // What stood in line behind other programs is not time the game's frames need.
+            let need = s.card.as_ref().filter(|c| c.game_ms > 0.0 && c.len_ms > 0.0).map_or(f32::MAX, |c| c.frac(c.game_ms) * s.b.len_ms);
+            gpu_time = (gpu_time.0 + s.b.gpu_ms.min(need), gpu_time.1 + n);
         }
         match limit {
             Some(Limit::Cap) => {
@@ -333,6 +348,63 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_busy_card_is_the_limit_even_when_frames_are_steady() {
+        // Even load: every frame takes the same time, and part of the waiting looks like a pause.
+        let steady = |b: &mut Breakdown| {
+            b.gpu_ms = 1000.0;
+            b.top_thread_ms = 30.0;
+            b.trail.gpu_ms = 750.0;
+            b.trail.pause_ms = 240.0;
+        };
+        assert_eq!(run(63.0, 0.01, 240.0, 0, steady).main(), Some(Limit::Gpu));
+        // The same load of another program says nothing about the game.
+        let l = run(100.0, 0.02, 240.0, 0, |b| {
+            b.gpu_ms = 200.0;
+            b.gpu_other_ms = 980.0;
+            b.top_thread_ms = 200.0;
+            b.trail.pause_ms = 700.0;
+            b.trail.run_ms = 300.0;
+        });
+        assert_eq!(l.main(), Some(Limit::Cap));
+    }
+
+    #[test]
+    fn reflex_pauses_do_not_hide_the_card() {
+        let l = run(110.0, 0.12, 240.0, 0, |b| {
+            b.gpu_ms = 930.0;
+            b.top_thread_ms = 400.0;
+            b.trail.pause_ms = 450.0;
+            b.trail.gpu_ms = 250.0;
+            b.trail.run_ms = 300.0;
+        });
+        assert_eq!(l.main(), Some(Limit::Gpu));
+    }
+
+    #[test]
+    fn a_limit_lets_the_card_slow_down() {
+        let mut r = Recording::default();
+        r.system.threads = 16;
+        r.system.displays.push(DisplayInfo { hz: 144.0, max_hz: 144.0, primary: true, ..Default::default() });
+        r.system.gpus.push(GpuInfo { max_core_mhz: 2700.0, ..Default::default() });
+        r.game.gpu = Some(0);
+        r.frames = (1..=600).map(|i| Frame { t: i as f64 / 60.0, ms: 16.667, sync: 0, ..Default::default() }).collect();
+        r.timeline = (1..=10)
+            .map(|t| {
+                let mut s = second(t as f64, |b| {
+                    b.gpu_ms = 970.0;
+                    b.trail.pause_ms = 600.0;
+                    b.trail.run_ms = 400.0;
+                });
+                s.gpus.push(GpuSample { core_mhz: 700.0, ..Default::default() });
+                s
+            })
+            .collect();
+        assert_eq!(limits(&r, &[true; 10]).main(), Some(Limit::Cap));
+        r.timeline.iter_mut().for_each(|s| s.gpus[0].core_mhz = 2600.0);
+        assert_eq!(limits(&r, &[true; 10]).main(), Some(Limit::Gpu));
+    }
+
+    #[test]
     fn one_busy_thread() {
         let l = run(125.0, 0.08, 240.0, 0, |b| {
             b.gpu_ms = 450.0;
@@ -392,6 +464,15 @@ pub(crate) mod tests {
             b.trail.starved_ms = 200.0;
         });
         assert_eq!(l.main(), Some(Limit::Background));
+        // Other programs fill the PC, but the game gets its core whenever it wants one.
+        let l = run(70.0, 0.2, 144.0, 0, |b| {
+            b.gpu_ms = 500.0;
+            b.game_cpu_ms = 1000.0;
+            b.other_cpu_ms = 14_000.0;
+            b.trail.run_ms = 970.0;
+            b.trail.starved_ms = 30.0;
+        });
+        assert_eq!(l.main(), Some(Limit::Cpu));
         let l = run(70.0, 0.2, 144.0, 0, |b| {
             b.gpu_ms = 500.0;
             b.game_cpu_ms = 15_000.0;
