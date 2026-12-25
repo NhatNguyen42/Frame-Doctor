@@ -1,5 +1,7 @@
 //! Developer tool: runs the measuring parts without the window.
 
+mod lab;
+
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -159,10 +161,26 @@ fn main() {
             }
             show(&r);
         }
+        // Checks the answers against problems made on purpose.
+        Some("lab") => lab::run(&args[1..]),
         // The same for a saved recording.
         Some("read") => {
             let r: Recording = serde_json::from_str(&std::fs::read_to_string(&args[1]).unwrap()).unwrap();
             show(&r);
+        }
+        Some("checkup") => {
+            let system = fd_win::system::read();
+            let t = std::time::Instant::now();
+            let f = fd_win::facts::read(&system);
+            println!("read in {:?}", t.elapsed());
+            println!("{:?}\ngame mode {} recording {} scheduling {:?} integrity {:?} pagefile {:.0} avail {:.0} up {:.1} h restart {} clock {} wifi {:?} load {:.0}", f.power, f.game_mode, f.background_recording, f.gpu_scheduling, f.memory_integrity, f.pagefile_mb, f.ram_avail_mb, f.uptime_hours, f.restart_waiting, f.clock_hz, f.wifi, f.cpu_load);
+            println!("{:?}\n{:?}\n{:?}", f.drives, f.disks, f.log);
+            f.startup.iter().for_each(|s| println!("start: {s:?}"));
+            f.busy.iter().take(12).for_each(|s| println!("busy: {s:?}"));
+            for c in fd_core::checkup::judge(&f) {
+                println!("\n[{:?}/{:?} {}] {}\n  {}", c.status, c.group, c.id, c.title, c.text);
+                c.fixes.iter().for_each(|x| println!("  > {}{}", x.text, x.action.as_ref().map_or(String::new(), |a| format!("  [{a:?}]"))));
+            }
         }
         Some("system") => {
             let t = std::time::Instant::now();

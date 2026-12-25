@@ -729,8 +729,9 @@ impl PresentTracker {
         }
     }
 
-    /// Number of frames still on their way, for tests and the developer tool.
-    pub fn in_flight(&self) -> usize {
-        self.all.len()
+    /// Frames that were still on their way when the recording ended. Where they went is not known.
+    pub fn unfinished(&mut self, pid: u32) -> Vec<Present> {
+        let mine = self.all.drain().map(|(_, p)| p).filter(|p| p.pid == pid && !p.failed);
+        mine.map(|p| Present { lost: true, ..p }).collect()
     }
 }

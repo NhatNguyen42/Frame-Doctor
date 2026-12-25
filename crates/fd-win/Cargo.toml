@@ -57,4 +57,4 @@ features = [
 
 [[bin]]
 name = "fdcli"
-path = "src/bin/fdcli.rs"
+path = "src/bin/fdcli/main.rs"

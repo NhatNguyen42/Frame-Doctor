@@ -33,6 +33,18 @@ pub enum Source {
     Driver(u64),
 }
 
+/// Whose thread ended a wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Who {
+    Unknown,
+    /// Windows' compositor, which puts all windows together once per refresh.
+    Compositor,
+    /// A thread that Windows' graphics or storage part runs for itself.
+    Graphics,
+    Storage,
+    Program(u32),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     /// Code of this thread was running.
@@ -73,7 +85,7 @@ pub struct Input<'a> {
     pub gpu_other: &'a Spans,
     pub disk: &'a Spans,
     pub source: &'a dyn Fn(u16, i64) -> Source,
-    pub owner: &'a dyn Fn(u32) -> u32,
+    pub who: &'a dyn Fn(u32) -> Who,
     /// A third of a millisecond: longest delay between a finish line and the thread hearing of it.
     pub slack: i64,
 }
@@ -133,12 +145,16 @@ impl Input<'_> {
         if covered(self.disk) {
             return Kind::Disk;
         }
-        let pid = (self.owner)(w.waker);
-        if pid == 4 {
-            // Windows' own threads pass on news from the graphics card.
-            return on_card().unwrap_or(Kind::Program(4));
+        match (self.who)(w.waker) {
+            // A picture is only taken when the screen is ready for it.
+            Who::Compositor => Kind::Pause,
+            Who::Graphics => on_card().unwrap_or(Kind::Pause),
+            Who::Storage => Kind::Disk,
+            // Windows' own threads also pass on news from the graphics card.
+            Who::Program(4) => on_card().unwrap_or(Kind::Program(4)),
+            Who::Program(pid) => Kind::Program(pid),
+            Who::Unknown => Kind::Unknown,
         }
-        if pid == 0 { Kind::Unknown } else { Kind::Program(pid) }
     }
 
     pub fn walk(&self) -> Vec<Seg> {
@@ -229,6 +245,8 @@ mod tests {
 
     const MAIN: u32 = 1;
     const WORKER: u32 = 2;
+    const DWM: u32 = 500;
+    const CARD: u32 = 501;
 
     #[derive(Default)]
     struct Scene {
@@ -261,7 +279,13 @@ mod tests {
                 gpu_other: &Spans::default(),
                 disk: &whole(&self.disk),
                 source: &|_, _| source,
-                owner: &|t| if t < 100 { 77 } else { t },
+                who: &|t| match t {
+                    4 => Who::Program(4),
+                    0..100 => Who::Program(77),
+                    DWM => Who::Compositor,
+                    CARD => Who::Graphics,
+                    _ => Who::Program(t),
+                },
                 slack: 3,
             }
             .walk()
@@ -305,6 +329,19 @@ mod tests {
         s.gpu.push((5, 70));
         let s = s.run(MAIN, 0, 10).wait(MAIN, 10, 90, 90, 0).run(MAIN, 90, 100);
         assert_eq!(s.walk(100, Source::Timer), [(0, 10, Kind::Run(MAIN)), (10, 90, Kind::Pause), (90, 100, Kind::Run(MAIN))]);
+    }
+
+    #[test]
+    fn waiting_for_the_screen_is_a_pause() {
+        for waker in [DWM, CARD] {
+            let s = Scene::default().run(MAIN, 0, 10).wait(MAIN, 10, 90, 90, waker).run(MAIN, 90, 100);
+            assert_eq!(s.walk(100, Source::Timer)[1], (10, 90, Kind::Pause));
+        }
+        let mut s = Scene::default().run(MAIN, 0, 10).wait(MAIN, 10, 90, 90, CARD).run(MAIN, 90, 100);
+        s.gpu.push((10, 89));
+        assert_eq!(s.walk(100, Source::Timer)[1], (10, 90, Kind::Gpu));
+        let s = Scene::default().run(MAIN, 0, 10).wait(MAIN, 10, 90, 90, 4).run(MAIN, 90, 100);
+        assert_eq!(s.walk(100, Source::Timer)[1], (10, 90, Kind::Program(4)));
     }
 
     #[test]

@@ -38,7 +38,19 @@ pub enum Action {
     FreeMemory,
     /// Open a page of the Windows settings.
     Settings(String),
+    /// Change one setting now. Can be taken back.
+    Set(Setting),
     Checkup,
+}
+
+/// Settings the app can change by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Setting {
+    GameMode,
+    BackgroundRecording,
+    BalancedPlan,
+    /// Lets the power plan run the processor at 100%.
+    FullSpeed,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

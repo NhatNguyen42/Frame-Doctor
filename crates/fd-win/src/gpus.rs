@@ -30,6 +30,7 @@ struct QueryInfo {
 }
 
 const ADAPTER_ADDRESS: u32 = 6;
+const SCHEDULING: u32 = 70;
 const NODE_PERF: u32 = 61;
 const ADAPTER_PERF: u32 = 62;
 
@@ -88,6 +89,15 @@ fn query<T: Default>(adapter: u32, kind: u32, mut v: T) -> Option<T> {
     let q = QueryInfo { adapter, kind, data: &mut v as *mut T as *mut _, size: size_of::<T>() as u32 };
     // SAFETY: the structure and its size match the request kind.
     (unsafe { D3DKMTQueryAdapterInfo(&q) } == 0).then_some(v)
+}
+
+/// Does the graphics card schedule its own work? None if no card with a screen offers that.
+pub fn hardware_scheduling() -> Option<bool> {
+    let c = Cards::find();
+    let main = c.cards.iter().find(|c| c.info.has_display).or(c.cards.first())?;
+    let bits = query(main.kmt, SCHEDULING, 0u32)?;
+    // Bit 0: possible, bit 1: on.
+    (bits & 1 != 0).then_some(bits & 2 != 0)
 }
 
 impl Cards {

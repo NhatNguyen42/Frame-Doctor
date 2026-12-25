@@ -10,7 +10,7 @@ use fd_core::intervals::Spans;
 use fd_core::model::*;
 
 use super::gpu::{Engine, GpuTracker};
-use super::trail::{Input, Kind, Source, Wait};
+use super::trail::{Input, Kind, Source, Wait, Who};
 use crate::etw::providers::kernel;
 use crate::etw::schema::Ev;
 use crate::util::{FastMap, qpc_freq, trim_front};
@@ -68,6 +68,8 @@ struct Cpu {
 struct Thread {
     pid: u32,
     name: String,
+    /// Where its code begins. Tells which part of Windows a system thread belongs to.
+    code: u64,
     /// When it last stopped running; 0 while it runs.
     off: i64,
     ready: i64,
@@ -173,6 +175,20 @@ impl Sched {
         self.threads.get(&tid).map_or(0, |t| t.pid)
     }
 
+    fn who(&self, tid: u32) -> Who {
+        let Some(th) = self.threads.get(&tid) else { return Who::Unknown };
+        match th.pid {
+            0 => Who::Unknown,
+            4 => match self.module_at(th.code).map(|m| &*m.name) {
+                Some(n) if is_graphics_driver(n) => Who::Graphics,
+                Some(n) if is_storage_driver(n) => Who::Storage,
+                _ => Who::Program(4),
+            },
+            p if self.procs.get(&p).is_some_and(|x| x.name.eq_ignore_ascii_case("dwm.exe")) => Who::Compositor,
+            p => Who::Program(p),
+        }
+    }
+
     pub fn note_present(&mut self, tid: u32, t: i64) {
         self.threads.entry(tid).or_default().last_present = t;
     }
@@ -190,6 +206,7 @@ impl Sched {
                     *th = Thread::default();
                 }
                 th.pid = pid;
+                th.code = ev.u64_at(48);
                 if ev.data.len() > 74 {
                     th.name = ev.wstr_at(72);
                 }
@@ -697,7 +714,7 @@ impl Sched {
             gpu_other: &gpu_other.bridged(tenth_ms * 2),
             disk,
             source: &source,
-            owner: &|tid| self.pid_of(tid),
+            who: &|tid| self.who(tid),
             slack: tenth_ms * 3,
         }
         .walk();

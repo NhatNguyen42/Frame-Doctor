@@ -377,10 +377,12 @@ impl Tracker {
         self.present.started = started;
 
         while let Some(p) = self.present.done.pop_front() {
-            if p.failed || p.lost {
+            if p.failed {
                 continue;
             }
-            self.modes.insert(p.pid, p.mode);
+            if !p.lost {
+                self.modes.insert(p.pid, p.mode);
+            }
             if let Some(r) = self.rec.as_mut().filter(|r| r.pid == p.pid) {
                 if p.dest.0 > 0 {
                     self.size = p.dest;
@@ -502,6 +504,9 @@ impl Tracker {
     pub fn finish(mut self, end: i64) -> Raw {
         self.collect();
         let (Some(mut r), Some(s)) = (self.rec.take(), self.sched.take()) else { return Raw::default() };
+        for p in self.present.unfinished(r.pid) {
+            r.done.entry(p.start).or_insert(p);
+        }
         if r.t0 == i64::MAX {
             r.t0 = end;
         }
@@ -530,8 +535,8 @@ impl Tracker {
                 f.mode = p.mode;
                 f.sync = p.sync.clamp(-1, 8) as i8;
                 f.tearing = p.tearing;
-                f.dropped = p.outcome == Outcome::Dropped;
-                if p.shown != 0 {
+                f.dropped = !p.lost && p.outcome == Outcome::Dropped;
+                if p.shown != 0 && !p.lost {
                     f.latency_ms = ms(p.shown - p.start).max(0.0);
                     if last_shown != 0 {
                         f.shown_ms = ms(p.shown - last_shown).max(0.0);

@@ -48,7 +48,7 @@ fn options() -> Opt {
         gpu: get("--gpu", 0.0) as u32,
         cpu_ms: get("--cpu", 0.0),
         every: get("--every", 2.0),
-        size_mb: get("--size", 96.0) as usize,
+        size_mb: get("--size", 400.0) as usize,
         adapter: get("--adapter", 0.0) as u32,
     }
 }
@@ -81,21 +81,23 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
     }
 }
 
-fn window() -> HWND {
+fn window(full: bool) -> HWND {
     unsafe {
+        let (w, h) = if full { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) } else { (W as i32, H as i32) };
+        let at = if full { 0 } else { 40 };
         let inst = GetModuleHandleW(None).unwrap();
         let class = w!("FdLab");
         let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: inst.into(), lpszClassName: class, ..Default::default() };
         RegisterClassW(&wc);
         let h = CreateWindowExW(
-            WS_EX_NOACTIVATE,
+            if full { WS_EX_NOACTIVATE | WS_EX_TOPMOST } else { WS_EX_NOACTIVATE },
             class,
             w!("Frame Doctor test scene"),
             WS_POPUP,
-            40,
-            40,
-            W as i32,
-            H as i32,
+            at,
+            at,
+            w,
+            h,
             None,
             None,
             Some(inst.into()),
@@ -141,7 +143,7 @@ fn bytes(b: &ID3DBlob) -> &[u8] {
 
 const SHADER: &str = r#"
 cbuffer C : register(b0) { uint loops; float time; float2 pad; };
-float4 vs(uint id : SV_VertexID) : SV_Position { return float4(id == 1 ? 3 : -1, id == 2 ? 3 : -1, 0, 1); }
+float4 vs(uint id : SV_VertexID) : SV_Position { return float4(id == 2 ? 3 : -1, id == 1 ? 3 : -1, 0, 1); }
 float4 ps(float4 p : SV_Position) : SV_Target {
     float x = p.x * 0.001 + time, y = p.y * 0.001;
     [loop] for (uint i = 0; i < loops; i++) { x = sin(x * 1.3 + y); y = cos(y * 1.7 - x); }
@@ -154,6 +156,7 @@ trait Scene {
 }
 
 struct Dx11 {
+    size: (u32, u32),
     ctx: ID3D11DeviceContext,
     chain: IDXGISwapChain3,
     rtv: ID3D11RenderTargetView,
@@ -171,8 +174,9 @@ fn adapter(n: u32) -> IDXGIAdapter1 {
 
 fn chain_desc() -> DXGI_SWAP_CHAIN_DESC1 {
     DXGI_SWAP_CHAIN_DESC1 {
-        Width: W,
-        Height: H,
+        // 0 = as large as the window.
+        Width: 0,
+        Height: 0,
         Format: DXGI_FORMAT_R8G8B8A8_UNORM,
         SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
         BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
@@ -181,6 +185,11 @@ fn chain_desc() -> DXGI_SWAP_CHAIN_DESC1 {
         Flags: DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING.0 as u32,
         ..Default::default()
     }
+}
+
+fn size(chain: &IDXGISwapChain3) -> (u32, u32) {
+    let d = unsafe { chain.GetDesc1().unwrap() };
+    (d.Width, d.Height)
 }
 
 impl Dx11 {
@@ -201,7 +210,7 @@ impl Dx11 {
             let (mut vs, mut ps) = (None, None);
             dev.CreateVertexShader(bytes(&compile(SHADER, s!("vs"), s!("vs_5_0"))), None, Some(&mut vs)).unwrap();
             dev.CreatePixelShader(bytes(&compile(SHADER, s!("ps"), s!("ps_5_0"))), None, Some(&mut ps)).unwrap();
-            Dx11 { ctx, chain, rtv: rtv.unwrap(), cb: cb.unwrap(), vs: vs.unwrap(), ps: ps.unwrap() }
+            Dx11 { size: size(&chain), ctx, chain, rtv: rtv.unwrap(), cb: cb.unwrap(), vs: vs.unwrap(), ps: ps.unwrap() }
         }
     }
 }
@@ -212,7 +221,7 @@ impl Scene for Dx11 {
             let c = [loops, time.to_bits(), 0, 0];
             self.ctx.UpdateSubresource(&self.cb, 0, None, c.as_ptr() as *const _, 0, 0);
             self.ctx.OMSetRenderTargets(Some(&[Some(self.rtv.clone())]), None);
-            self.ctx.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: W as f32, Height: H as f32, MaxDepth: 1.0, ..Default::default() }]));
+            self.ctx.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: self.size.0 as f32, Height: self.size.1 as f32, MaxDepth: 1.0, ..Default::default() }]));
             self.ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             self.ctx.VSSetShader(&self.vs, None);
             self.ctx.PSSetShader(&self.ps, None);
@@ -229,6 +238,7 @@ impl Scene for Dx11 {
 }
 
 struct Dx12 {
+    size: (u32, u32),
     dev: ID3D12Device,
     queue: ID3D12CommandQueue,
     chain: IDXGISwapChain3,
@@ -307,7 +317,7 @@ impl Dx12 {
             D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &mut blob, None).unwrap();
             let root: ID3D12RootSignature = dev.CreateRootSignature(0, bytes(&blob.unwrap())).unwrap();
             let pso = pso(&dev, &root, SHADER);
-            Dx12 { dev, queue, chain, list, allocs, heap, step, targets, fence, values: [0; 3], next: 1, event: CreateEventW(None, false, false, None).unwrap(), root, pso }
+            Dx12 { size: size(&chain), dev, queue, chain, list, allocs, heap, step, targets, fence, values: [0; 3], next: 1, event: CreateEventW(None, false, false, None).unwrap(), root, pso }
         }
     }
 }
@@ -341,8 +351,8 @@ impl Scene for Dx12 {
             self.list.SetGraphicsRootSignature(&self.root);
             let c = [loops, time.to_bits(), 0, 0];
             self.list.SetGraphicsRoot32BitConstants(0, 4, c.as_ptr() as *const _, 0);
-            self.list.RSSetViewports(&[D3D12_VIEWPORT { Width: W as f32, Height: H as f32, MaxDepth: 1.0, ..Default::default() }]);
-            self.list.RSSetScissorRects(&[RECT { left: 0, top: 0, right: W as i32, bottom: H as i32 }]);
+            self.list.RSSetViewports(&[D3D12_VIEWPORT { Width: self.size.0 as f32, Height: self.size.1 as f32, MaxDepth: 1.0, ..Default::default() }]);
+            self.list.RSSetScissorRects(&[RECT { left: 0, top: 0, right: self.size.0 as i32, bottom: self.size.1 as i32 }]);
             self.list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             self.list.DrawInstanced(3, 1, 0, 0);
             barrier(D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
@@ -476,7 +486,8 @@ fn main() {
         return hog(&o, o.mode == "hog-spike");
     }
     println!("pid {}", std::process::id());
-    let hwnd = window();
+    // "--full" covers the main screen, like a borderless game does.
+    let hwnd = window(std::env::args().any(|a| a == "--full"));
     let dx12 = o.mode == "spike-shader" || std::env::args().any(|a| a == "--dx12");
     let mut d12 = dx12.then(|| Dx12::new(hwnd, o.adapter));
     let mut d11 = (!dx12).then(|| Dx11::new(hwnd, o.adapter));
@@ -537,7 +548,7 @@ fn main() {
             if ms > want_ms * 0.85 && ms < want_ms * 1.2 {
                 break;
             }
-            l = (l as f64 * (want_ms / ms.max(0.05)).clamp(0.3, 3.0)) as u32;
+            l = (l as f64 * (want_ms / ms.max(0.05)).clamp(0.3, 3.0)).min(3e6) as u32;
         }
         println!("{l} loops make a frame of about {want_ms} ms");
         if o.mode == "gpu" {
@@ -581,7 +592,7 @@ fn main() {
                     for _ in 0..4 {
                         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
                         let body: String = (0..60).map(|i| format!("x = sin(x * {}.{} + y) + cos(y * {}.{});\n", i + 1, seed % 9973 + i, i + 2, seed % 7919 + i)).collect();
-                        let src = SHADER.replace("return float4", &format!("{body} return float4"));
+                        let src = SHADER.replace("return float4(0.5", &format!("{body} return float4(0.5"));
                         let (vs, ps) = (compile(&src, s!("vs"), s!("vs_5_0")), compile(&src, s!("ps"), s!("ps_5_0")));
                         drop(make_pso(&d.dev, &d.root, &vs, &ps));
                     }
