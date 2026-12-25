@@ -156,6 +156,19 @@ pub fn vram_full(s: &Second, card: Option<usize>, total_mb: f32) -> bool {
     s.vram_spill_mb > 100.0 || (total_mb > 0.0 && used > total_mb * 0.97)
 }
 
+/// The program that took more of the graphics card around a slow frame than it usually does, and how
+/// much more, in milliseconds. Windows accounts for work when it is finished, about ten times a
+/// second, so small amounts mean nothing.
+fn card_guest(sp: &Spike, r: &Recording) -> Option<(String, f32)> {
+    let c = sp.card.as_ref()?;
+    let usual = |name: &str| median(&r.timeline.iter().filter_map(|s| s.card.as_ref()).map(|c| c.share_of(name)).collect::<Vec<_>>());
+    c.others
+        .iter()
+        .map(|o| (o.name.clone(), o.ms - usual(&o.name) * c.len_ms))
+        .filter(|o| o.1 > 4.0)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+}
+
 /// The causes of one slow frame with their shares, largest first.
 pub fn explain(sp: &Spike, n: &Normal, r: &Recording) -> Vec<(Cause, f32)> {
     let b = &sp.b;
@@ -169,6 +182,13 @@ pub fn explain(sp: &Spike, n: &Normal, r: &Recording) -> Vec<(Cause, f32)> {
     let nt = &n.b.trail;
     let more = |a: f32, b: f32| (a - b).max(0.0);
 
+    // Some graphics drivers do not sleep while the card catches up, they keep asking whether it is
+    // done. If the card had the game's work all the time, and much more of it than usual, then that
+    // is what the driver was waiting for.
+    let extra = more(sp.ms, sp.normal_ms);
+    let card_held = b.frac(b.gpu_ms) >= 0.9 && more(b.gpu_ms, n.b.gpu_ms) >= extra * 0.6;
+    let mut asking = 0.0;
+
     // ----- code was running -----
     let run = more(t.run_ms, nt.run_ms);
     if run > 0.0 {
@@ -179,11 +199,27 @@ pub fn explain(sp: &Spike, n: &Normal, r: &Recording) -> Vec<(Cause, f32)> {
             let worst = b.drivers.iter().max_by(|a, b| a.total_ms.total_cmp(&b.total_ms));
             put(&mut c, Cause::Driver(worst.map_or(String::new(), |d| d.name.clone())), stolen);
         }
-        let left = run - stolen;
+        let mut left = run - stolen;
+        if card_held {
+            let of = |role: fn(&ModuleRole) -> bool| -> f32 {
+                t.modules.iter().filter(|m| module(&m.name).is_some_and(|r| role(&r))).map(|m| more(m.ms, n.module(&m.name))).sum()
+            };
+            let driver = of(|r| matches!(r, ModuleRole::GraphicsDriver));
+            let windows = of(|r| matches!(r, ModuleRole::Windows));
+            let all: f32 = t.modules.iter().map(|m| more(m.ms, n.module(&m.name))).sum();
+            if driver > 0.0 && all > 0.0 {
+                asking = left * (driver + windows) / all;
+                left -= asking;
+            }
+        }
         let mut parts: Vec<(Cause, f32)> = Vec::new();
         for m in &t.modules {
             let extra = more(m.ms, n.module(&m.name));
-            let cause = match module(&m.name) {
+            let role = module(&m.name);
+            if asking > 0.0 && matches!(role, Some(ModuleRole::GraphicsDriver)) {
+                continue;
+            }
+            let cause = match role {
                 Some(ModuleRole::ShaderCompiler) => Cause::Shaders,
                 Some(ModuleRole::Memory) => Cause::Garbage,
                 Some(ModuleRole::GraphicsDriver) => Cause::DriverWork,
@@ -227,7 +263,15 @@ pub fn explain(sp: &Spike, n: &Normal, r: &Recording) -> Vec<(Cause, f32)> {
     }
 
     // ----- the graphics card -----
-    let gpu = more(t.gpu_ms, nt.gpu_ms);
+    let mut gpu = more(t.gpu_ms, nt.gpu_ms) + asking;
+    if gpu > 0.0
+        && let Some((name, ms)) = card_guest(sp, r)
+        && ms >= gpu * 0.4
+    {
+        let part = ms.min(gpu);
+        put(&mut c, Cause::GpuProgram(name), part);
+        gpu -= part;
+    }
     if gpu > 0.0 {
         let card = r.game.gpu;
         let total = card.and_then(|i| r.system.gpus.get(i)).map_or(0.0, |g| g.vram_mb);
@@ -410,6 +454,49 @@ pub(crate) mod tests {
 
     fn top(s: &Spike, r: &Recording) -> (Cause, f32) {
         explain(s, &Normal::of(r), r)[0].clone()
+    }
+
+    #[test]
+    fn a_driver_that_waits_by_asking() {
+        // The card needs 80 ms, and the driver spends that time asking whether it is done.
+        let mut r = rec();
+        r.normal.iter_mut().for_each(|n| n.gpu_ms = 2.0);
+        let share = |name: &str, ms: f32| Share { name: name.into(), ms };
+        let slow = |gpu: f32| {
+            spike(81.0, |b| {
+                b.gpu_ms = gpu;
+                b.trail.pause_ms = 0.0;
+                b.trail.run_ms = 77.0;
+                b.trail.starved_ms = 4.0;
+                b.trail.modules = vec![share("ntoskrnl.exe", 33.0), share("ntdll.dll", 30.0), share("nvwgf2umx.dll", 11.0), share("game.exe", 3.0)];
+            })
+        };
+        assert_eq!(top(&slow(80.5), &r).0, Cause::GpuWork);
+        assert!(top(&slow(80.5), &r).1 > 0.9);
+        // With the card idle it is the driver's own work.
+        assert_eq!(top(&slow(3.0), &r).0, Cause::DriverWork);
+    }
+
+    #[test]
+    fn a_guest_on_the_card() {
+        let mut r = rec();
+        let used = |guest: f32, len: f32| {
+            let others = vec![Share { name: "dwm.exe".into(), ms: len * 0.03 }, Share { name: "obs64.exe".into(), ms: guest }];
+            Some(CardUse { len_ms: len, game_ms: len * 0.5, others })
+        };
+        r.timeline = (1..=9).map(|t| Second { t: t as f64, card: used(20.0, 1000.0), ..Default::default() }).collect();
+        let slow = |guest: f32| {
+            let mut s = spike(60.0, |b| {
+                b.gpu_ms = 59.0;
+                b.trail.pause_ms = 0.0;
+                b.trail.gpu_ms = 56.0;
+            });
+            s.card = used(guest, 200.0);
+            s
+        };
+        assert_eq!(top(&slow(50.0), &r).0, Cause::GpuProgram("obs64.exe".into()));
+        // Its usual amount explains nothing.
+        assert_eq!(top(&slow(5.0), &r).0, Cause::GpuWork);
     }
 
     #[test]
