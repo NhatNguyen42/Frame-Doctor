@@ -343,12 +343,16 @@ pub fn back_to_speed(list: &[Slowed]) {
 
 // ----- memory -----
 
-/// RAM that programs could get at once, in MB.
-pub fn free_mb() -> f32 {
+/// RAM that programs could get at once, and all there is, in MB.
+pub fn memory_mb() -> (f32, f32) {
     let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     // SAFETY: fills the structure whose size is set.
     unsafe { GlobalMemoryStatusEx(&mut m) };
-    m.ullAvailPhys as f32 / 1_048_576.0
+    (m.ullAvailPhys as f32 / 1_048_576.0, m.ullTotalPhys as f32 / 1_048_576.0)
+}
+
+pub fn free_mb() -> f32 {
+    memory_mb().0
 }
 
 /// Makes programs in the background hand back memory they are not using right now. They fetch it

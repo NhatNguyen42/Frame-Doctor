@@ -48,6 +48,24 @@ pub fn last_error() -> String {
     win_error(unsafe { GetLastError() })
 }
 
+/// A moment in the player's time zone: the day ("Dec 25") and the time as Windows writes it there.
+pub fn local_time(unix: i64) -> (String, String) {
+    use windows_sys::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS};
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    let ticks = (unix + 11_644_473_600) as u64 * 10_000_000;
+    let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let (mut utc, mut here) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    let (mut day, mut time) = ([0u16; 40], [0u16; 40]);
+    // SAFETY: plain conversions between structures of our own; buffer lengths are passed.
+    unsafe {
+        FileTimeToSystemTime(&ft, &mut utc);
+        SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut here);
+        GetDateFormatEx(wide("en-US").as_ptr(), 0, &here, wide("MMM d").as_ptr(), day.as_mut_ptr(), day.len() as i32, std::ptr::null());
+        GetTimeFormatEx(std::ptr::null(), TIME_NOSECONDS, &here, std::ptr::null(), time.as_mut_ptr(), time.len() as i32);
+    }
+    (from_wide(&day), from_wide(&time))
+}
+
 /// Performance-counter ticks per second.
 pub fn qpc_freq() -> i64 {
     static FREQ: OnceLock<i64> = OnceLock::new();

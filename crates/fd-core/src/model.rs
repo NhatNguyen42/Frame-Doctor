@@ -522,6 +522,19 @@ pub struct GameInfo {
     pub drive: String,
 }
 
+impl GameInfo {
+    /// What to call it: the title of its window, or the name of its file if the title is no name.
+    pub fn name(&self) -> String {
+        let mut t = self.title.trim();
+        // Engines add themselves to the title: "My Game (64-bit Development PCD3D_SM6)".
+        for cut in [" (64-bit", " (32-bit", " - Unity ", " - FPS", " | FPS", " FPS:"] {
+            t = t.split(cut).next().unwrap_or(t);
+        }
+        let t = t.trim_end_matches(['™', '®', ' ']).trim();
+        if (2..=44).contains(&t.chars().count()) { t.to_string() } else { crate::programs::nice_name(&self.exe) }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct GpuInfo {
     pub name: String,
@@ -648,4 +661,19 @@ pub struct Recording {
     /// Free text the player adds, for telling recordings apart.
     #[serde(default)]
     pub note: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_of_games() {
+        let n = |title: &str| GameInfo { exe: "game.exe".into(), title: title.into(), ..Default::default() }.name();
+        assert_eq!(n("Space Miner (64-bit Development PCD3D_SM6) "), "Space Miner");
+        assert_eq!(n("ELDEN RING™"), "ELDEN RING");
+        assert_eq!(n(""), "game");
+        assert_eq!(n(&"long ".repeat(20)), "game");
+        assert_eq!(n("原神"), "原神");
+    }
 }

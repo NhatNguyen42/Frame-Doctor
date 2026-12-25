@@ -170,6 +170,9 @@ pub fn program(exe: &str) -> Option<Known> {
         "wmiprvse" => k("Windows management service", Windows, Never),
         "vmmem" | "vmmemwsl" | "vmmemws" | "vmwp" => k("Virtual machine", Work, Ask),
 
+        "claude" => k("Claude", Work, Ask),
+        "node" => k("Node.js", Work, Ask),
+        "python" | "pythonw" => k("Python", Work, Ask),
         "devenv" => k("Visual Studio", Work, Ask),
         "code" => k("Visual Studio Code", Work, Ask),
         "docker desktop" | "com.docker.backend" => k("Docker Desktop", Work, Ask),
@@ -183,6 +186,49 @@ pub fn program(exe: &str) -> Option<Known> {
         "outlook" | "olk" => k("Outlook", Work, Ask),
         _ => return None,
     })
+}
+
+/// Folders that stores and launchers put their games in.
+const GAME_FOLDERS: [&str; 18] = [
+    r"\steamapps\common\",
+    r"\epic games\",
+    r"\xboxgames\",
+    r"\riot games\",
+    r"\hoyoplay\games\",
+    r"\gog games\",
+    r"\gog galaxy\games\",
+    r"\ubisoft game launcher\games\",
+    r"\ea games\",
+    r"\origin games\",
+    r"\battle.net\",
+    r"\overwatch\",
+    r"\world of warcraft\",
+    r"\roblox\versions\",
+    r"\nexon\",
+    r"\wuthering waves\",
+    r"\garena\",
+    r"\games\",
+];
+
+/// How much a program looks like a game, going by its file alone. Above 0 = most likely one, below
+/// 0 = certainly not one.
+pub fn looks_like_a_game(exe: &str, path: &str, windows_dir: &str) -> i32 {
+    let (e, p) = (exe.to_ascii_lowercase(), path.to_ascii_lowercase());
+    if program(exe).is_some() || anti_cheat(exe).is_some() || p.starts_with(&windows_dir.to_ascii_lowercase()) {
+        return -100;
+    }
+    // Helpers that come with games: launchers, crash reports, shops.
+    if ["launcher", "crash", "setup", "install", "updater", "helper", "webview", "cefprocess", "overlay"].iter().any(|w| e.contains(w)) {
+        return -100;
+    }
+    let mut n = 0;
+    if GAME_FOLDERS.iter().any(|f| p.contains(f)) {
+        n += 50;
+    }
+    if e.contains("-win64-shipping") || e.contains("-wingdk-shipping") {
+        n += 50;
+    }
+    n
 }
 
 /// A name for people: "Google Chrome" for `chrome.exe`, otherwise the file name without its ending.
@@ -324,5 +370,18 @@ mod tests {
         assert_eq!(module("game.exe"), None);
         assert_eq!(anti_cheat("BEDaisy.sys"), Some("BattlEye"));
         assert_eq!(driver("ndis.sys").0, "the network driver");
+    }
+
+    #[test]
+    fn which_programs_are_games() {
+        let g = |exe: &str, path: &str| looks_like_a_game(exe, path, r"C:\Windows");
+        assert!(g("eldenring.exe", r"D:\SteamLibrary\steamapps\common\ELDEN RING\Game\eldenring.exe") > 0);
+        assert!(g("League of Legends.exe", r"C:\Riot Games\League of Legends\Game\League of Legends.exe") > 0);
+        assert!(g("Thing-Win64-Shipping.exe", r"E:\x\Thing-Win64-Shipping.exe") > 0);
+        assert!(g("LeagueClientUx.exe", r"C:\Riot Games\League of Legends\LeagueClientUx.exe") < 0);
+        assert!(g("UnityCrashHandler64.exe", r"D:\SteamLibrary\steamapps\common\x\UnityCrashHandler64.exe") < 0);
+        assert!(g("chrome.exe", r"C:\Program Files\Google\Chrome\Application\chrome.exe") < 0);
+        assert!(g("notepad.exe", r"C:\WINDOWS\System32\notepad.exe") < 0);
+        assert_eq!(g("mygame.exe", r"D:\stuff\mygame.exe"), 0);
     }
 }

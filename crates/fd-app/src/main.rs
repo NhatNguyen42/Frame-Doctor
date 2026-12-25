@@ -1,1 +1,63 @@
-fn main() {}
+//! Frame Doctor: finds out why a game lags.
+#![windows_subsystem = "windows"]
+#![forbid(unsafe_code)]
+
+mod app;
+mod chart;
+mod engine;
+mod export;
+mod jobs;
+mod pages;
+mod parts;
+#[cfg(debug_assertions)]
+mod shots;
+mod store;
+mod theme;
+
+use fd_win::{desk, util};
+
+pub const NAME: &str = "Frame Doctor";
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(debug_assertions)]
+    if args.first().is_some_and(|a| a == "--shot") {
+        return shots::take(&args[1..]);
+    }
+    // Windows only lets administrators measure frames. Ask once; without it the rest still works.
+    let admin = util::is_elevated();
+    if !admin && !args.iter().any(|a| a == "--as-is") && desk::start_as_admin("").is_ok() {
+        return;
+    }
+    if !desk::is_first("FrameDoctorApp") {
+        desk::show_window(NAME);
+        return;
+    }
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(NAME)
+            .with_inner_size([1180.0, 800.0])
+            .with_min_inner_size([860.0, 560.0])
+            .with_icon(icon()),
+        centered: true,
+        ..Default::default()
+    };
+    let _ = eframe::run_native(NAME, options, Box::new(move |cc| Ok(Box::new(app::App::new(&cc.egui_ctx, admin)))));
+}
+
+/// Texts that the licences of the parts of this app ask for.
+pub fn licences() -> String {
+    include_str!("../assets/licences.txt").to_string()
+}
+
+fn icon() -> egui::IconData {
+    let bytes = include_bytes!("../assets/icon.png");
+    let read = || -> Option<egui::IconData> {
+        let mut r = png::Decoder::new(std::io::Cursor::new(&bytes[..])).read_info().ok()?;
+        let mut rgba = vec![0; r.output_buffer_size()?];
+        let i = r.next_frame(&mut rgba).ok()?;
+        rgba.truncate(i.buffer_size());
+        Some(egui::IconData { rgba, width: i.width, height: i.height })
+    };
+    read().unwrap_or_default()
+}

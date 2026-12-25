@@ -172,6 +172,13 @@ impl Recorder {
         self.trace.is_running()
     }
 
+    /// Throws the recording away.
+    pub fn cancel(self) {
+        self.halt.store(true, Relaxed);
+        let _ = self.trace.stop();
+        let _ = self.sensors.join();
+    }
+
     /// Ends the recording and puts everything together. Takes a few seconds.
     pub fn stop(self, system: &SystemInfo) -> Result<Recording, String> {
         let end = qpc_now();

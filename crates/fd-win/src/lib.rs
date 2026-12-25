@@ -1,6 +1,7 @@
 //! The Windows side of Frame Doctor: measuring, reading the PC's state, and changing settings.
 
 pub mod cardmeter;
+pub mod desk;
 pub mod disks;
 pub mod etw;
 pub mod eventlog;
