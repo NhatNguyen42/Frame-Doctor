@@ -8,6 +8,7 @@ use egui::{CentralPanel, Frame, Margin, Panel, Stroke, Ui, vec2};
 use fd_core::prep::Choice;
 use fd_core::report::{Action, Setting};
 use fd_win::desk::{self, Shortcuts};
+use fd_win::recorder::stop_measuring;
 
 use crate::engine::{Ask, Engine, News, Phase};
 use crate::jobs::{Done, Jobs, memory_text};
@@ -75,6 +76,11 @@ impl App {
         let mut app = App::with(ctx, folder, engine, jobs, news, admin);
         app.keys = keys;
         app.register();
+        let jobs = app.jobs.clone();
+        desk::before_shutdown(move || {
+            stop_measuring(crate::engine::TRACE);
+            jobs.at_shutdown();
+        });
         app
     }
 
@@ -342,7 +348,8 @@ impl App {
 
     /// Asks before leaving things changed.
     fn leaving(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.leave && !self.jobs.changes().is_empty() {
+        let recording = self.phase() == Phase::Recording;
+        if ctx.input(|i| i.viewport().close_requested()) && !self.leave && (recording || !self.jobs.changes().is_empty()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.leaving = true;
         }
@@ -353,6 +360,29 @@ impl App {
             return;
         }
         let changes = self.jobs.changes();
+        if changes.is_empty() && !self.prep.busy {
+            // Only a recording is in the way. Once it is over there is nothing left to ask.
+            if !recording {
+                self.leaving = false;
+                return;
+            }
+            egui::Modal::new(egui::Id::unique("leaving")).show(ctx, |ui| {
+                ui.set_width(430.0);
+                ui.label(strong("A recording is running", 19.0));
+                ui.add_space(4.0);
+                ui.label(parts::body("If you close Frame Doctor now, there will be no report about it."));
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    if button(ui, Kind::Primary, "", "Keep recording").clicked() {
+                        self.leaving = false;
+                    }
+                    if button(ui, Kind::Normal, "", "Close anyway").clicked() {
+                        self.leave = true;
+                    }
+                });
+            });
+            return;
+        }
         egui::Modal::new(egui::Id::unique("leaving")).show(ctx, |ui| {
             ui.set_width(430.0);
             ui.label(strong("Put everything back first?", 19.0));
@@ -416,6 +446,10 @@ impl eframe::App for App {
             self.set.save(&self.folder);
             self.saved = self.set.clone();
         }
+    }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.engine.close();
     }
 
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {

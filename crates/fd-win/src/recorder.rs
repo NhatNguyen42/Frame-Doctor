@@ -14,7 +14,7 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
 use crate::cardmeter::{CardMeter, Reading, busiest_card, card_use};
 use crate::etw::providers;
-use crate::etw::session::Trace;
+use crate::etw::session::{Trace, stop_by_name};
 use crate::sensors::{Sensors, foreground};
 use crate::track::{Live, Raw, Tracker};
 use crate::util::{qpc_freq, qpc_now};
@@ -38,6 +38,12 @@ impl Watcher {
     pub fn stop(self) {
         let _ = self.trace.stop();
     }
+}
+
+/// Ends the measurement with this name, whoever started it. Windows keeps measuring until somebody
+/// says stop, even when the app that asked for it is long gone.
+pub fn stop_measuring(name: &str) {
+    stop_by_name(name, Default::default());
 }
 
 /// What the once-a-second thread brings home.

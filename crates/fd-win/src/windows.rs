@@ -28,8 +28,9 @@ pub fn all() -> Vec<Window> {
             let mut w = Window { handle: h as isize, ..Default::default() };
             GetWindowThreadProcessId(h, &mut w.pid);
             let mut buf = [0u16; 256];
-            // For windows of other programs this reads the stored title and does not wait for them.
-            GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32);
+            // Reads the stored title and never waits for the program. Asking the window itself would hang
+            // on our own while the app is closing.
+            InternalGetWindowText(h, buf.as_mut_ptr(), buf.len() as i32);
             w.title = from_wide(&buf);
             let mut r = RECT::default();
             GetWindowRect(h, &mut r);

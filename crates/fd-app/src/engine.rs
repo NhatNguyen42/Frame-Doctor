@@ -4,17 +4,18 @@
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use fd_core::model::{PresentMode, Recording, Second};
 use fd_core::programs::looks_like_a_game;
 use fd_core::report::{Report, diagnose};
 use fd_win::desk::{Sound, play};
-use fd_win::recorder::{Recorder, Watcher};
+use fd_win::recorder::{Recorder, Watcher, stop_measuring};
 use fd_win::{nt, prep, sensors, system, util, windows};
 
 /// Name of the measurement in Windows, so that a leftover of a crash is found and replaced.
-const TRACE: &str = "FrameDoctor";
+pub const TRACE: &str = "FrameDoctor";
 /// Recordings end here at the latest.
 const LONGEST: f64 = 20.0 * 60.0;
 const SHORTEST: f64 = 2.0;
@@ -92,8 +93,24 @@ pub enum News {
 }
 
 pub struct Engine {
-    asks: Sender<Ask>,
+    asks: Option<Sender<Ask>>,
     pub state: Arc<Mutex<State>>,
+}
+
+/// The engine's thread, for [`finish`].
+static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+/// Waits until the measurement has ended. Without this Windows would go on measuring after the app
+/// is gone. Only once the window is gone too: the engine talks to it until the very end.
+pub fn finish() {
+    let Some(t) = THREAD.lock().unwrap().take() else { return };
+    let began = Instant::now();
+    while !t.is_finished() && began.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if !t.is_finished() {
+        stop_measuring(TRACE);
+    }
 }
 
 impl Engine {
@@ -101,20 +118,28 @@ impl Engine {
         let (asks, rx) = channel();
         let state = Arc::new(Mutex::new(State::default()));
         let s = state.clone();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("engine".into())
             .spawn(move || Worker { rx, state: s, news, wake: Box::new(wake), ..Worker::empty() }.run())
             .expect("a thread");
-        Engine { asks, state }
+        *THREAD.lock().unwrap() = Some(thread);
+        Engine { asks: Some(asks), state }
     }
     pub fn ask(&self, a: Ask) {
-        let _ = self.asks.send(a);
+        if let Some(t) = &self.asks {
+            let _ = t.send(a);
+        }
+    }
+
+    /// Tells the engine to end everything. See [`finish`].
+    pub fn close(&mut self) {
+        self.asks = None;
     }
 
     /// Does nothing by itself, for pictures of the window.
     #[cfg(debug_assertions)]
     pub fn asleep(state: State) -> Engine {
-        Engine { asks: channel().0, state: Arc::new(Mutex::new(state)) }
+        Engine { asks: None, state: Arc::new(Mutex::new(state)) }
     }
 }
 
@@ -177,6 +202,12 @@ impl Worker {
                 _ => {}
             }
         }
+        if let Some(r) = self.recorder.take() {
+            r.cancel();
+        }
+        if let Some(w) = self.watcher.take() {
+            w.stop();
+        }
     }
 
     fn set(&mut self, p: Phase) {
@@ -200,11 +231,14 @@ impl Worker {
             (Ask::Toggle, Phase::Watching | Phase::Armed) => {
                 let game = self.state.lock().unwrap().game.as_ref().map(|g| g.pid);
                 // Pressed inside a game: that is the one, unless the player has said which one it is.
-                let front = sensors::foreground().map(|f| f.pid).filter(|p| self.could_be(*p));
-                match self.chosen.or(front).or(game) {
+                let front = sensors::foreground().map(|f| f.pid);
+                match self.chosen.or(front.filter(|p| self.could_be(*p))).or(game) {
                     Some(pid) => self.begin(pid),
                     None => {
-                        self.sound(Sound::Problem);
+                        // Pressed in this app's own window it is the same as the start button.
+                        if front != Some(std::process::id()) {
+                            self.sound(Sound::Problem);
+                        }
                         self.set(Phase::Armed);
                     }
                 }

@@ -39,9 +39,42 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     });
 }
 
+/// Reminds of what a game prep has changed.
+fn still_changed(app: &mut App, ui: &mut Ui) {
+    let changes = app.jobs.changes();
+    if changes.is_empty() || app.prep.busy {
+        return;
+    }
+    let t = t();
+    parts::card_with(ui, 14, t.raised, |ui| {
+        parts::ends(
+            ui,
+            36.0,
+            |ui| {
+                parts::lead(ui, sign::BOLT, 18.0, t.link);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(txt("Your PC is set up for a game", 14.0, t.ink));
+                    let (day, time) = fd_win::util::local_time(changes.since);
+                    ui.label(small(format!("{}, since {day}, {time}", changes.summary())));
+                });
+            },
+            |ui| {
+                if button(ui, Kind::Normal, sign::UNDO, "Put everything back").clicked() {
+                    app.prep.busy = true;
+                    app.prep.steps.clear();
+                    app.jobs.undo(true);
+                }
+            },
+        );
+    });
+    ui.add_space(12.0);
+}
+
 fn ready(app: &mut App, ui: &mut Ui, s: &State) {
     let t = t();
     parts::title(ui, "Find out why your game lags", "Play for a moment while Frame Doctor watches. Then it tells you what slows the game down and what helps.");
+    still_changed(app, ui);
     card(ui, |ui| {
         ui.horizontal_top(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(64.0, 64.0), egui::Sense::hover());

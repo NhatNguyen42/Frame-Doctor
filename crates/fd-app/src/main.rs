@@ -50,6 +50,7 @@ fn main() {
         return;
     }
     desk::listen_for_calls(ONE);
+    std::panic::set_hook(Box::new(crashed));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(NAME)
@@ -60,6 +61,24 @@ fn main() {
         ..Default::default()
     };
     let _ = eframe::run_native(NAME, options, Box::new(move |cc| Ok(Box::new(app::App::new(&cc.egui_ctx, admin)))));
+    engine::finish();
+}
+
+/// Says what happened instead of vanishing, and leaves nothing running behind.
+fn crashed(what: &std::panic::PanicHookInfo) {
+    // The thread that takes in the measurements notes its own trouble, and only the recording is lost.
+    let small = std::thread::current().name() == Some("trace");
+    if !small {
+        fd_win::recorder::stop_measuring(engine::TRACE);
+    }
+    let file = desk::data_folder().join("crash.txt");
+    let _ = std::fs::create_dir_all(desk::data_folder());
+    let _ = std::fs::write(&file, format!("{NAME} {}\n{what}\n", env!("CARGO_PKG_VERSION")));
+    if small {
+        return;
+    }
+    desk::tell(NAME, &format!("Something went wrong, and {NAME} has to close. Your recordings are safe.\n\nWhat happened is written in\n{}", file.display()));
+    std::process::exit(1);
 }
 
 /// Texts that the licences of the parts of this app ask for.

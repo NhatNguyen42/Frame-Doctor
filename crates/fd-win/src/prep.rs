@@ -449,7 +449,36 @@ impl Session {
     pub fn open(folder: &Path) -> Session {
         let file = folder.join("session.json");
         let changes = std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        Session { file, changes }
+        let mut s = Session { file, changes };
+        if !s.changes.is_empty() {
+            s.settle();
+        }
+        s
+    }
+
+    /// Drops what is back to normal without our doing, as after a restart of the PC.
+    fn settle(&mut self) {
+        let c = &mut self.changes;
+        let ids: Vec<(u32, i64)> = c.slowed.iter().map(|s| (s.pid, s.created)).collect();
+        let there = alive(&ids);
+        c.slowed.retain(|s| there.contains(&(s.pid, s.created)));
+        let names: std::collections::HashSet<String> = nt::processes(false).into_iter().map(|p| p.name.to_ascii_lowercase()).collect();
+        c.closed.retain(|x| !names.contains(&x.exe.to_ascii_lowercase()));
+        c.services.retain(|s| !service_runs(s));
+        if c.plan.as_deref().and_then(power::from_text).is_some_and(|p| power::active().is_some_and(|a| power::to_text(&a) == power::to_text(&p))) {
+            c.plan = None;
+        }
+        self.save();
+    }
+
+    /// The PC is being shut down: takes back what would still be there the next time.
+    pub fn undo_lasting(&mut self) {
+        if let Some(g) = self.changes.plan.as_deref().and_then(power::from_text)
+            && power::set_active(&g).is_ok()
+        {
+            self.changes.plan = None;
+            self.save();
+        }
     }
 
     fn save(&mut self) {

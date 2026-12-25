@@ -305,6 +305,51 @@ pub fn listen_for_calls(name: &str) {
     });
 }
 
+static LAST_WORK: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+/// Runs `work` when Windows shuts down or the player logs off. The app's own window does not get to
+/// hear of that, it is simply ended.
+pub fn before_shutdown(work: impl Fn() + Send + Sync + 'static) {
+    unsafe extern "system" fn hear(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        match m {
+            WM_QUERYENDSESSION => 1,
+            WM_ENDSESSION => {
+                if w != 0
+                    && let Some(f) = LAST_WORK.get()
+                {
+                    f();
+                }
+                0
+            }
+            // SAFETY: passes on what Windows sent.
+            _ => unsafe { DefWindowProcW(h, m, w, l) },
+        }
+    }
+    if LAST_WORK.set(Box::new(work)).is_err() {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("shutdown".into()).spawn(|| {
+        let class = wide("FrameDoctorShutdown");
+        let c = WNDCLASSW { lpfnWndProc: Some(hear), lpszClassName: class.as_ptr(), ..Default::default() };
+        let mut m = MSG::default();
+        // SAFETY: a window of this thread that is never shown, and its messages. Messages about the
+        // end of the session only reach real windows, not message-only ones.
+        unsafe {
+            RegisterClassW(&c);
+            CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            while GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0 {
+                DispatchMessageW(&m);
+            }
+        }
+    });
+}
+
+/// A plain message of Windows, for the moments when the app's own window cannot say it.
+pub fn tell(title: &str, text: &str) {
+    // SAFETY: two terminated strings.
+    unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide(title).as_ptr(), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND) };
+}
+
 /// `%LOCALAPPDATA%\FrameDoctor`: settings, recordings, and what has to be undone.
 pub fn data_folder() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").map_or_else(|| PathBuf::from("."), PathBuf::from).join("FrameDoctor")
@@ -343,6 +388,29 @@ mod tests {
         assert!(!be_first(&name, Duration::from_millis(100)));
         listen_for_calls(&name);
         assert!(call_open_copy(&name));
+    }
+
+    #[test]
+    fn hears_of_a_shutdown() {
+        let (tx, rx) = channel();
+        before_shutdown(move || drop(tx.send(())));
+        let class = wide("FrameDoctorShutdown");
+        // SAFETY: a message to our own window. It only says that the session ends, nothing really ends.
+        unsafe {
+            let mut h = std::ptr::null_mut();
+            for _ in 0..50 {
+                h = FindWindowW(class.as_ptr(), std::ptr::null());
+                if !h.is_null() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(SendMessageW(h, WM_QUERYENDSESSION, 0, 0), 1);
+            SendMessageW(h, WM_ENDSESSION, 0, 0);
+            assert!(rx.try_recv().is_err());
+            SendMessageW(h, WM_ENDSESSION, 1, 0);
+        }
+        assert!(rx.recv_timeout(Duration::from_secs(1)).is_ok());
     }
 
     #[test]

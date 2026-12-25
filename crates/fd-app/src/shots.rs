@@ -50,6 +50,7 @@ pub fn drive(args: &[String]) {
             Ok(Box::new(Drive { app, pid, out, step: 0, began: std::time::Instant::now() }))
         }),
     );
+    crate::engine::finish();
 }
 
 impl eframe::App for Drive {
@@ -87,6 +88,10 @@ impl eframe::App for Drive {
             }
             _ => {}
         }
+    }
+
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        self.app.on_exit(gl);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, f: &mut eframe::Frame) {

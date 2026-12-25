@@ -3,7 +3,7 @@
 use fd_core::model::Second;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, InternalGetWindowText, GetWindowThreadProcessId};
 
 use crate::gpus::Cards;
 use crate::nt::{self, CpuTimes};
@@ -168,7 +168,7 @@ pub fn foreground() -> Option<Foreground> {
         let mut pid = 0;
         GetWindowThreadProcessId(h, &mut pid);
         let mut buf = [0u16; 200];
-        GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32);
+        InternalGetWindowText(h, buf.as_mut_ptr(), buf.len() as i32);
         let mut r = RECT::default();
         GetWindowRect(h, &mut r);
         Some(Foreground { pid, title: from_wide(&buf), width: r.right - r.left, height: r.bottom - r.top })

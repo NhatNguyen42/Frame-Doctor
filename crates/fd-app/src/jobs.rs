@@ -87,6 +87,13 @@ impl Jobs {
         r
     }
 
+    /// The PC is being shut down. A job that is busy keeps its list for the next time.
+    pub fn at_shutdown(&self) {
+        if let Ok(mut s) = self.session.try_lock() {
+            s.undo_lasting();
+        }
+    }
+
     pub fn checkup(&self) {
         self.run("checkup", |_| {
             let s = system::read();
