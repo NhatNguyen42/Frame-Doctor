@@ -131,7 +131,7 @@ impl Sensors {
             if best.1.is_some() {
                 self.game_card = best.1;
             }
-            s.vram_spill_mb = q.values(self.game_shared).iter().map(|(_, v)| (v / 1_048_576.0) as f32).sum();
+            s.vram_shared_mb = q.values(self.game_shared).iter().map(|(_, v)| (v / 1_048_576.0) as f32).sum();
         }
         if let Some(p) = &self.ping {
             (s.ping_router_ms, s.ping_net_ms) = p.latest();

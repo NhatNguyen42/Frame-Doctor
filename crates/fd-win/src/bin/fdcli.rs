@@ -88,6 +88,10 @@ fn main() {
             for (_, b) in &raw.seconds {
                 println!("len {:.0} gpu {:.0} (+{:.0}) cpu {:.0} top {:.0} game {:.0} others {:.0} starved {:.1} paging {:.1} disk {:.1}/{:.1} shader {:.1} drv {:.1} idle {:.0}", b.len_ms, b.gpu_ms, b.gpu_other_ms, b.cpu_ms, b.top_thread_ms, b.game_cpu_ms, b.other_cpu_ms, b.starved_ms, b.paging_ms, b.disk_wait_ms, b.disk_ms, b.shader_ms, b.driver_ms, b.idle_ms);
             }
+            for (_, b) in &raw.seconds {
+                let t = &b.trail;
+                println!("trail {:.0}: run {:.0} starved {:.1} gpu {:.0} (+{:.0}) disk {:.1} paging {:.1} pause {:.0} other {:.1} ? {:.1}", t.len_ms, t.run_ms, t.starved_ms, t.gpu_ms, t.gpu_other_ms, t.disk_ms, t.paging_ms, t.pause_ms, t.other_ms, t.unknown_ms);
+            }
             println!("{}", serde_json::to_string_pretty(&raw.total).unwrap());
             for s in raw.spikes.iter().take(5) {
                 println!("{}", serde_json::to_string(s).unwrap());

@@ -3,6 +3,7 @@
 pub mod gpu;
 pub mod present;
 pub mod sched;
+pub mod trail;
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};

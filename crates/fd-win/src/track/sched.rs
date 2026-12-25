@@ -10,6 +10,7 @@ use fd_core::intervals::Spans;
 use fd_core::model::*;
 
 use super::gpu::{Engine, GpuTracker};
+use super::trail::{Input, Kind, Source, Wait};
 use crate::etw::providers::kernel;
 use crate::etw::schema::Ev;
 use crate::util::{FastMap, qpc_freq, trim_front};
@@ -21,18 +22,6 @@ struct Run {
     tid: u32,
     pid: u32,
     cpu: u16,
-}
-
-#[derive(Clone, Copy)]
-struct Wait {
-    from: i64,
-    /// When the thread was allowed to run again; until `to` it waited for a free core.
-    ready: i64,
-    to: i64,
-    tid: u32,
-    waker: u32,
-    reason: u8,
-    by_driver: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -83,6 +72,7 @@ struct Thread {
     off: i64,
     ready: i64,
     waker: u32,
+    wake_cpu: u16,
     reason: u8,
     by_driver: bool,
     /// Recent share of one core, 0 to 1.
@@ -332,7 +322,7 @@ impl Sched {
         {
             if th.off != 0 && th.off < t {
                 let ready = if th.ready != 0 { th.ready } else { t };
-                let w = Wait { from: th.off, ready, to: t, tid: new, waker: th.waker, reason: th.reason, by_driver: th.by_driver };
+                let w = Wait { from: th.off, ready, to: t, tid: new, waker: th.waker, cpu: th.wake_cpu, reason: th.reason, by_driver: th.by_driver };
                 trim_front(&mut self.waits, |w| w.to < t - self.keep);
                 self.waits.push_back(w);
             }
@@ -350,6 +340,7 @@ impl Sched {
         {
             th.ready = t;
             th.waker = waker;
+            th.wake_cpu = cpu;
             th.by_driver = by_driver;
         }
     }
@@ -430,6 +421,7 @@ impl Sched {
             cpu: i as u16,
         });
         let mut mine: Vec<Run> = Vec::new();
+        let mut lanes: FastMap<u32, Vec<(i64, i64)>> = FastMap::default();
         let mut per_thread: FastMap<u32, i64> = FastMap::default();
         let mut others: FastMap<u32, i64> = FastMap::default();
         for r in self.runs.iter().rev().take_while(|r| r.end > lo).filter(|r| r.start < hi).copied().chain(open_runs) {
@@ -460,12 +452,13 @@ impl Sched {
         out.cpu_ms = self.to_ms(cpu.total());
 
         // ----- waiting -----
-        let open_waits = self.threads.iter().filter(|(tid, th)| th.pid == game && th.off != 0 && th.off < hi && main.contains(tid)).map(|(tid, th)| Wait {
+        let open_waits = self.threads.iter().filter(|(_, th)| th.pid == game && th.off != 0 && th.off < hi).map(|(tid, th)| Wait {
             from: th.off,
             ready: if th.ready != 0 { th.ready.min(hi) } else { hi },
             to: hi,
             tid: *tid,
             waker: th.waker,
+            cpu: th.wake_cpu,
             reason: th.reason,
             by_driver: th.by_driver,
         });
@@ -474,11 +467,11 @@ impl Sched {
             .iter()
             .rev()
             .take_while(|w| w.to > lo)
-            .filter(|w| w.from < hi && main.contains(&w.tid))
+            .filter(|w| w.from < hi)
             .copied()
             .chain(open_waits)
             .collect();
-        let starved = Spans::new(waits.iter().map(|w| (w.ready, w.to)), lo, hi).minus(&cpu);
+        let starved = Spans::new(waits.iter().filter(|w| main.contains(&w.tid)).map(|w| (w.ready, w.to)), lo, hi).minus(&cpu);
         out.starved_ms = self.to_ms(starved.total());
 
         // ----- memory read back from disk -----
@@ -501,8 +494,9 @@ impl Sched {
             }
         }
         let g_mine = Spans::new(g_mine, lo, hi);
+        let g_other = Spans::new(g_other, lo, hi);
         out.gpu_ms = self.to_ms(g_mine.total());
-        out.gpu_other_ms = self.to_ms(Spans::new(g_other, lo, hi).total());
+        out.gpu_other_ms = self.to_ms(g_other.total());
 
         // ----- disk -----
         let mut game_io = Vec::new();
@@ -562,6 +556,17 @@ impl Sched {
         let known = g_mine.union(&cpu).union(&starved).union(&paging).union(&disk).union(&shaders);
         out.idle_ms = self.to_ms(Spans::whole(lo, hi).minus(&known).total());
 
+        // ----- the trail -----
+        for r in &mine {
+            lanes.entry(r.tid).or_default().push((r.start, r.end));
+        }
+        lanes.values_mut().for_each(|v| v.sort_unstable());
+        let presenter = self.threads.iter().filter(|(_, th)| th.pid == game && th.last_present > lo).max_by_key(|(_, th)| th.last_present);
+        if let Some((presenter, th)) = presenter {
+            let end = th.last_present.min(hi);
+            out.trail = self.trail(lo, end, *presenter, &lanes, &waits, &faults, &g_mine, &g_other, &disk, if detail { 12 } else { 6 });
+        }
+
         // ----- who and where -----
         out.others = self.top_shares(&others, if detail { 8 } else { 4 });
         out.gpu_others = self.top_shares(&g_by, 4);
@@ -611,12 +616,7 @@ impl Sched {
         let mut mods: FastMap<&str, u32> = FastMap::default();
         let mut n = 0u32;
         for s in self.samples.iter().rev().take_while(|s| s.t > lo).filter(|s| s.t <= hi && tids.contains(&s.tid)) {
-            let name = match self.module_at(s.ip) {
-                Some(m) => &*m.name,
-                None if s.ip >= KERNEL_SPACE => "windows kernel",
-                None => "generated code",
-            };
-            *mods.entry(name).or_default() += 1;
+            *mods.entry(self.module_name(s.ip)).or_default() += 1;
             n += 1;
         }
         if n > 0 {
@@ -639,6 +639,132 @@ impl Sched {
         out
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn trail(
+        &self,
+        lo: i64,
+        hi: i64,
+        presenter: u32,
+        runs: &FastMap<u32, Vec<(i64, i64)>>,
+        waits: &[Wait],
+        faults: &[Fault],
+        gpu: &Spans,
+        gpu_other: &Spans,
+        disk: &Spans,
+        n: usize,
+    ) -> Trail {
+        let tenth_ms = (0.1 / self.ms) as i64;
+        let mut by_thread: FastMap<u32, Vec<Wait>> = FastMap::default();
+        for w in waits {
+            by_thread.entry(w.tid).or_default().push(*w);
+        }
+        by_thread.values_mut().for_each(|v| v.sort_unstable_by_key(|w| w.from));
+        let mut stuck: FastMap<u32, Vec<(i64, i64)>> = FastMap::default();
+        for f in faults {
+            stuck.entry(f.tid).or_default().push((f.start, f.end));
+        }
+        stuck.values_mut().for_each(|v| v.sort_unstable());
+        let mut dpcs: FastMap<u16, Vec<Dpc>> = FastMap::default();
+        for d in self.dpcs.iter().rev().take_while(|d| d.end > lo) {
+            dpcs.entry(d.cpu).or_default().push(*d);
+        }
+        dpcs.values_mut().for_each(|v| v.reverse());
+        // Threads wake up inside the driver routine that has the news, so that routine tells what it was.
+        let source = |cpu: u16, t: i64| -> Source {
+            let Some(d) = dpcs.get(&cpu).and_then(|v| v.get(v.partition_point(|d| d.end < t))).filter(|d| d.start <= t) else { return Source::Timer };
+            match self.module_at(d.routine).map(|m| &*m.name) {
+                None | Some("ntoskrnl.exe" | "hal.dll" | "ntkrnlmp.exe") => Source::Timer,
+                Some(n) if is_graphics_driver(n) => Source::Graphics,
+                Some(n) if is_storage_driver(n) => Source::Storage,
+                Some(_) => Source::Driver(d.routine),
+            }
+        };
+        let segs = Input {
+            lo,
+            hi,
+            presenter,
+            runs,
+            waits: &by_thread,
+            faults: &stuck,
+            gpu: &gpu.bridged(tenth_ms * 2),
+            gpu_other: &gpu_other.bridged(tenth_ms * 2),
+            disk,
+            source: &source,
+            owner: &|tid| self.pid_of(tid),
+            slack: tenth_ms * 3,
+        }
+        .walk();
+
+        let mut out = Trail { len_ms: self.to_ms(hi - lo), ..Default::default() };
+        let mut threads: FastMap<u32, i64> = FastMap::default();
+        let mut others: FastMap<String, i64> = FastMap::default();
+        let mut code: FastMap<u32, Vec<(i64, i64)>> = FastMap::default();
+        for s in &segs {
+            let l = s.to - s.from;
+            let ms = self.to_ms(l);
+            match s.kind {
+                Kind::Run(t) => {
+                    out.run_ms += ms;
+                    *threads.entry(t).or_default() += l;
+                    code.entry(t).or_default().push((s.from, s.to));
+                }
+                Kind::Starved(_) => out.starved_ms += ms,
+                Kind::Gpu => out.gpu_ms += ms,
+                Kind::GpuOther => out.gpu_other_ms += ms,
+                Kind::Disk => out.disk_ms += ms,
+                Kind::Paging => out.paging_ms += ms,
+                Kind::Pause => out.pause_ms += ms,
+                Kind::Unknown => out.unknown_ms += ms,
+                Kind::Program(pid) => {
+                    out.other_ms += ms;
+                    *others.entry(self.name_of(pid)).or_default() += l;
+                }
+                Kind::Driver(r) => {
+                    out.other_ms += ms;
+                    *others.entry(self.module_at(r).map_or("a driver".into(), |m| m.name.to_string())).or_default() += l;
+                }
+            }
+        }
+        let top = |v: FastMap<String, i64>, n: usize| {
+            let mut v: Vec<Share> = v.into_iter().map(|(name, l)| Share { name, ms: self.to_ms(l) }).collect();
+            v.sort_by(|a, b| b.ms.total_cmp(&a.ms));
+            v.truncate(n);
+            v
+        };
+        let mut named: FastMap<String, i64> = FastMap::default();
+        for (tid, l) in threads {
+            let name = self.threads.get(&tid).map(|t| t.name.as_str()).filter(|n| !n.is_empty()).map_or(format!("thread {tid}"), str::to_string);
+            *named.entry(name).or_default() += l;
+        }
+        out.threads = top(named, n);
+        out.others = top(others, n);
+
+        // The processor is asked a thousand times a second where it is; count the answers on the trail.
+        let mut mods: FastMap<String, i64> = FastMap::default();
+        let mut hits = 0;
+        for s in self.samples.iter().rev().take_while(|s| s.t > lo).filter(|s| s.t <= hi) {
+            let Some(v) = code.get(&s.tid) else { continue };
+            let i = v.partition_point(|r| r.1 < s.t);
+            if v.get(i).is_some_and(|r| r.0 <= s.t) {
+                *mods.entry(self.module_name(s.ip).to_string()).or_default() += 1;
+                hits += 1;
+            }
+        }
+        if hits > 0 {
+            let run: i64 = code.values().flatten().map(|r| r.1 - r.0).sum();
+            out.modules = top(mods.into_iter().map(|(name, c)| (name, run * c / hits)).collect(), n);
+        }
+        out
+    }
+
+    fn module_name(&self, ip: u64) -> &str {
+        match self.module_at(ip) {
+            Some(m) => &m.name,
+            None if ip >= KERNEL_SPACE => "windows kernel",
+            None => "generated code",
+        }
+    }
+
     fn top_shares(&self, by_pid: &FastMap<u32, i64>, n: usize) -> Vec<Share> {
         let mut by_name: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
         for (pid, t) in by_pid {
@@ -659,6 +785,16 @@ impl Sched {
         }
         b.files.retain(|f| !f.path.is_empty());
     }
+}
+
+fn is_graphics_driver(n: &str) -> bool {
+    n.starts_with("dxg") || n.starts_with("nvlddmkm") || n.starts_with("amdkmdag") || n.starts_with("atikmdag") || n.starts_with("igdkmd") || n == "watchdog.sys"
+}
+
+fn is_storage_driver(n: &str) -> bool {
+    const NAMES: [&str; 12] =
+        ["storport", "stornvme", "storahci", "iastor", "disk.sys", "classpnp", "partmgr", "volmgr", "nvme", "rcraid", "ahcix", "usbstor"];
+    NAMES.iter().any(|p| n.starts_with(p)) || n.contains("raid")
 }
 
 /// Windows' reason codes for a waiting thread, in our own words.

@@ -21,6 +21,29 @@ impl Spans {
         Spans(out)
     }
 
+    /// Joins spans that are at most `gap` apart.
+    pub fn bridged(&self, gap: i64) -> Spans {
+        let mut out: Vec<(i64, i64)> = Vec::with_capacity(self.0.len());
+        for &(a, b) in &self.0 {
+            match out.last_mut() {
+                Some(l) if a - l.1 <= gap => l.1 = b,
+                _ => out.push((a, b)),
+            }
+        }
+        Spans(out)
+    }
+
+    /// The span that was open just before `t`, or that ended at most `slack` earlier.
+    pub fn at(&self, t: i64, slack: i64) -> Option<(i64, i64)> {
+        let i = self.0.partition_point(|s| s.0 < t);
+        self.0.get(i.checked_sub(1)?).copied().filter(|s| s.1 + slack >= t)
+    }
+
+    /// Was something going on at `t`, or until just before it?
+    pub fn near_end(&self, t: i64, slack: i64) -> bool {
+        self.at(t, slack).is_some()
+    }
+
     pub fn whole(lo: i64, hi: i64) -> Spans {
         if lo < hi { Spans(vec![(lo, hi)]) } else { Spans::default() }
     }
@@ -88,6 +111,17 @@ mod tests {
 
     fn s(v: &[(i64, i64)]) -> Spans {
         Spans::new(v.iter().copied(), -1000, 1000)
+    }
+
+    #[test]
+    fn bridges_small_gaps_and_finds_spans() {
+        let a = s(&[(0, 10), (12, 20), (30, 40)]);
+        assert_eq!(a.bridged(2), s(&[(0, 20), (30, 40)]));
+        assert_eq!(a.at(10, 0), Some((0, 10)));
+        assert_eq!(a.at(12, 2), Some((0, 10)));
+        assert_eq!(a.at(12, 1), None);
+        assert_eq!(a.at(0, 5), None);
+        assert_eq!(a.at(43, 3), Some((30, 40)));
     }
 
     #[test]

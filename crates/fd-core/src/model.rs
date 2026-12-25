@@ -164,6 +164,64 @@ pub struct FileUse {
     pub max_ms: f32,
 }
 
+/// What the frames in a stretch really depended on, followed backwards from the moment they were
+/// handed over: wherever a thread waited, the trail continues with whoever ended the wait. Unlike
+/// the figures in [`Breakdown`] these do not overlap; they add up to `len_ms`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Trail {
+    pub len_ms: f32,
+    /// The game's own code was running.
+    pub run_ms: f32,
+    /// It could have run, but other work had all the cores.
+    pub starved_ms: f32,
+    /// The graphics card was working on the game's frames.
+    pub gpu_ms: f32,
+    /// The graphics card was busy with another program.
+    pub gpu_other_ms: f32,
+    pub disk_ms: f32,
+    /// Memory had to be read back from disk.
+    pub paging_ms: f32,
+    /// A timer or the screen's refresh: held back on purpose.
+    pub pause_ms: f32,
+    /// Another program, Windows or a driver, see `others`.
+    pub other_ms: f32,
+    pub unknown_ms: f32,
+    /// Threads whose code was running.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub threads: Vec<Share>,
+    /// Program files in which that code sits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modules: Vec<Share>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<Share>,
+}
+
+impl Trail {
+    pub fn frac(&self, ms: f32) -> f32 {
+        if self.len_ms <= 0.0 { 0.0 } else { (ms / self.len_ms).clamp(0.0, 1.0) }
+    }
+
+    pub fn module(&self, name: &str) -> f32 {
+        self.modules.iter().filter(|m| m.name.eq_ignore_ascii_case(name)).map(|m| m.ms).sum()
+    }
+
+    fn add(&mut self, o: &Trail) {
+        self.len_ms += o.len_ms;
+        self.run_ms += o.run_ms;
+        self.starved_ms += o.starved_ms;
+        self.gpu_ms += o.gpu_ms;
+        self.gpu_other_ms += o.gpu_other_ms;
+        self.disk_ms += o.disk_ms;
+        self.paging_ms += o.paging_ms;
+        self.pause_ms += o.pause_ms;
+        self.other_ms += o.other_ms;
+        self.unknown_ms += o.unknown_ms;
+        merge_shares(&mut self.threads, &o.threads);
+        merge_shares(&mut self.modules, &o.modules);
+        merge_shares(&mut self.others, &o.others);
+    }
+}
+
 /// Where time went inside one stretch of the recording. All values are milliseconds of wall
 /// clock unless they say otherwise, and different rows can overlap.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -204,6 +262,9 @@ pub struct Breakdown {
     pub other_disk_mb: f32,
     /// Slowest disk request that finished here, for the game.
     pub disk_max_ms: f32,
+
+    #[serde(default)]
+    pub trail: Trail,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub threads: Vec<ThreadUse>,
@@ -252,6 +313,7 @@ impl Breakdown {
         self.disk_mb += o.disk_mb;
         self.other_disk_mb += o.other_disk_mb;
         self.disk_max_ms = self.disk_max_ms.max(o.disk_max_ms);
+        self.trail.add(&o.trail);
         for t in &o.threads {
             match self.threads.iter_mut().find(|x| x.tid == t.tid) {
                 Some(x) => {
@@ -305,6 +367,9 @@ impl Breakdown {
         self.gpu_others.truncate(n);
         self.drivers.truncate(n);
         self.files.truncate(n);
+        self.trail.threads.truncate(n);
+        self.trail.modules.truncate(n);
+        self.trail.others.truncate(n);
     }
 
     /// Share of the stretch, 0 to 1.
@@ -362,8 +427,10 @@ pub struct Second {
     pub commit_mb: f32,
     pub commit_limit_mb: f32,
     pub game_ram_mb: f32,
-    /// Graphics memory the game keeps in normal RAM because the card is full.
+    /// Graphics memory of the game that Windows pushed out to normal RAM because the card is full.
     pub vram_spill_mb: f32,
+    /// Normal RAM the game shares with the card. Some is always in use.
+    pub vram_shared_mb: f32,
     pub game_vram_mb: f32,
     /// Busiest disk, percent of time in use.
     pub disk_busy: f32,
