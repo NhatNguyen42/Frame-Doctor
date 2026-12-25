@@ -69,6 +69,16 @@ pub enum Kind {
     Unknown,
 }
 
+/// What a wait was for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum For {
+    /// The game's own work on the graphics card.
+    Card,
+    /// The screen, which takes a finished picture at its next refresh.
+    Screen,
+    Other(Kind),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Seg {
     pub from: i64,
@@ -88,6 +98,8 @@ pub struct Input<'a> {
     pub faults: &'a FastMap<u32, Vec<(i64, i64)>>,
     /// The game's work on the graphics card, with hairline gaps closed.
     pub gpu: &'a Spans,
+    /// When the pieces of that work were finished, oldest first.
+    pub done: &'a [i64],
     pub gpu_other: &'a Spans,
     pub disk: &'a Spans,
     /// Calls in which the presenting thread kept asking the card whether it is done, instead of
@@ -128,41 +140,41 @@ impl Input<'_> {
         best.map(|b| b.1)
     }
 
-    fn what_ended(&self, w: &Wait) -> Kind {
+    /// The game's last piece of work on the card that was finished at `t` or before. The news can be
+    /// logged a moment after the thread has already heard of it.
+    fn finished(&self, t: i64) -> Option<i64> {
+        self.done.get(self.done.partition_point(|d| *d <= t + self.slack / 3).checked_sub(1)?).copied()
+    }
+
+    fn wait_was_for(&self, w: &Wait) -> For {
         if SLEEP.contains(&w.reason) {
-            return Kind::Pause;
+            return For::Other(Kind::Pause);
         }
-        let on_card = || {
-            if self.gpu.near_end(w.ready, self.slack) {
-                Some(Kind::Gpu)
-            } else if self.gpu_other.near_end(w.ready, self.slack) {
-                Some(Kind::GpuOther)
-            } else {
-                None
-            }
-        };
+        let news = self.finished(w.ready).is_some_and(|d| d >= w.ready - self.slack);
+        let card_or = |f: For| if news { For::Card } else { f };
         if w.by_driver {
             return match (self.source)(w.cpu, w.ready) {
-                Source::Timer => Kind::Pause,
-                Source::Storage => Kind::Disk,
-                // Without work of ours on the card, a graphics interrupt is the screen's refresh.
-                Source::Graphics | Source::Unknown => on_card().unwrap_or(Kind::Pause),
-                Source::Driver(r) => Kind::Driver(r),
+                Source::Timer => For::Other(Kind::Pause),
+                Source::Unknown => card_or(For::Other(Kind::Pause)),
+                Source::Storage => For::Other(Kind::Disk),
+                // Without news about our work, a graphics interrupt is the screen's refresh.
+                Source::Graphics => card_or(For::Screen),
+                Source::Driver(r) => For::Other(Kind::Driver(r)),
             };
         }
         let covered = |s: &Spans| s.intersect(&Spans::whole(w.from, w.ready)).total() * 2 > w.ready - w.from;
         if covered(self.disk) {
-            return Kind::Disk;
+            return For::Other(Kind::Disk);
         }
         match (self.who)(w) {
-            // A picture is only taken when the screen is ready for it.
-            Who::Compositor => Kind::Pause,
-            Who::Graphics => on_card().unwrap_or(Kind::Pause),
-            Who::Storage => Kind::Disk,
+            // It takes a picture only when the screen is ready for the next one.
+            Who::Compositor => For::Screen,
+            Who::Graphics => card_or(For::Screen),
+            Who::Storage => For::Other(Kind::Disk),
             // Windows' own threads also pass on news from the graphics card.
-            Who::Program(4) => on_card().unwrap_or(Kind::Program(4)),
-            Who::Program(pid) => Kind::Program(pid),
-            Who::Unknown => Kind::Unknown,
+            Who::Program(4) => card_or(For::Other(Kind::Program(4))),
+            Who::Program(pid) => For::Other(Kind::Program(pid)),
+            Who::Unknown => For::Other(Kind::Unknown),
         }
     }
 
@@ -239,19 +251,33 @@ impl Input<'_> {
                 jumps += 1;
                 continue;
             }
-            let mut kind = self.what_ended(&w);
-            if kind == Kind::Gpu {
-                if let Some(s) = self.gpu.at(t, self.slack) {
-                    t = push(s.0, t, Kind::Gpu);
-                    // The card started when someone gave it work.
-                    tid = self.anyone_running(t, 0).unwrap_or(self.presenter);
-                    jumps = 0;
-                    continue;
-                }
-                kind = Kind::Pause;
-            }
-            t = push(w.from, t, kind);
             jumps = 0;
+            let kind = match self.wait_was_for(&w) {
+                For::Other(kind) => kind,
+                what => {
+                    // The screen can only take what the card has finished: up to then it was the card.
+                    if what == For::Screen {
+                        let done = self.finished(t).unwrap_or(i64::MIN).min(t);
+                        t = push(done.max(w.from), t, Kind::Pause);
+                        if t <= w.from {
+                            continue;
+                        }
+                    }
+                    if let Some(s) = self.gpu.at(t, self.slack) {
+                        t = push(s.0, t, Kind::Gpu);
+                        // The card started when someone gave it work.
+                        tid = self.anyone_running(t, 0).unwrap_or(self.presenter);
+                        continue;
+                    }
+                    if let Some(s) = self.gpu_other.at(t, self.slack) {
+                        // Our work stood in line behind another program's.
+                        t = push(s.0.max(w.from), t, Kind::GpuOther);
+                        continue;
+                    }
+                    Kind::Pause
+                }
+            };
+            t = push(w.from, t, kind);
         }
         out.reverse();
         out
@@ -273,6 +299,7 @@ mod tests {
         waits: FastMap<u32, Vec<Wait>>,
         faults: FastMap<u32, Vec<(i64, i64)>>,
         gpu: Vec<(i64, i64)>,
+        gpu_other: Vec<(i64, i64)>,
         disk: Vec<(i64, i64)>,
         asking: Vec<(i64, i64)>,
     }
@@ -288,6 +315,8 @@ mod tests {
         }
         fn walk(&self, hi: i64, source: Source) -> Vec<(i64, i64, Kind)> {
             let whole = |v: &[(i64, i64)]| Spans::new(v.iter().copied(), 0, hi);
+            let mut done: Vec<i64> = self.gpu.iter().map(|g| g.1).collect();
+            done.sort_unstable();
             Input {
                 lo: 0,
                 hi,
@@ -296,7 +325,8 @@ mod tests {
                 waits: &self.waits,
                 faults: &self.faults,
                 gpu: &whole(&self.gpu),
-                gpu_other: &Spans::default(),
+                done: &done,
+                gpu_other: &whole(&self.gpu_other),
                 disk: &whole(&self.disk),
                 asking: &self.asking,
                 source: &|_, _| source,
@@ -331,7 +361,7 @@ mod tests {
     fn stays_on_the_card_while_it_is_busy() {
         // The processor has long finished; every frame waits for the card, which never rests.
         let mut s = Scene::default();
-        s.gpu.push((0, 98));
+        s.gpu.extend([(0, 48), (10, 98)]);
         let s = s.run(MAIN, 0, 20).wait(MAIN, 20, 49, 50, 0).run(MAIN, 50, 60).wait(MAIN, 60, 99, 99, 0).run(MAIN, 99, 100);
         assert_eq!(s.walk(100, Source::Graphics), [(0, 99, Kind::Gpu), (99, 100, Kind::Run(MAIN))]);
     }
@@ -382,6 +412,34 @@ mod tests {
         assert_eq!(s.walk(100, Source::Timer)[1], (10, 90, Kind::Gpu));
         let s = Scene::default().run(MAIN, 0, 10).wait(MAIN, 10, 90, 90, 4).run(MAIN, 90, 100);
         assert_eq!(s.walk(100, Source::Timer)[1], (10, 90, Kind::Program(4)));
+    }
+
+    #[test]
+    fn the_screen_takes_only_what_the_card_has_finished() {
+        // The compositor lets the thread go on at 90, but the card needed until 75 for the picture.
+        for (waker, source) in [(DWM, Source::Timer), (0, Source::Graphics)] {
+            let mut s = Scene::default().run(MAIN, 0, 10).wait(MAIN, 10, 90, 90, waker).run(MAIN, 90, 100);
+            s.gpu.push((8, 75));
+            assert_eq!(
+                s.walk(100, source),
+                [(0, 8, Kind::Run(MAIN)), (8, 75, Kind::Gpu), (75, 90, Kind::Pause), (90, 100, Kind::Run(MAIN))]
+            );
+        }
+    }
+
+    #[test]
+    fn another_program_on_the_card_explains_nothing_by_itself() {
+        // Another program keeps the card busy while a helper of the game sleeps.
+        for source in [Source::Timer, Source::Unknown, Source::Graphics] {
+            let mut s = Scene::default().run(MAIN, 0, 10).wait(MAIN, 10, 90, 90, 0).run(MAIN, 90, 100);
+            s.gpu_other.push((0, 100));
+            assert_eq!(s.walk(100, source)[1], (10, 90, Kind::Pause));
+        }
+        // Only when our own work had to stand in line behind it.
+        let mut s = Scene::default().run(MAIN, 0, 10).wait(MAIN, 10, 90, 90, 0).run(MAIN, 90, 100);
+        s.gpu_other.push((5, 60));
+        s.gpu.push((60, 89));
+        assert_eq!(s.walk(100, Source::Graphics)[1..3], [(10, 60, Kind::GpuOther), (60, 90, Kind::Gpu)]);
     }
 
     #[test]

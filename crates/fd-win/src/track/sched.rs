@@ -143,6 +143,8 @@ pub struct Sched {
     kernel_mods: Vec<Module>,
     pub game_mods: Vec<Module>,
     sorted: bool,
+    /// Time of the newest event.
+    newest: i64,
     /// Names of files, by the number disk events use for them.
     files: FastMap<u64, String>,
     wanted: HashSet<u64>,
@@ -175,6 +177,7 @@ impl Sched {
             kernel_mods: Vec::new(),
             game_mods: Vec::new(),
             sorted: false,
+            newest: 0,
             files: FastMap::default(),
             wanted: HashSet::new(),
             started: Vec::new(),
@@ -232,6 +235,7 @@ impl Sched {
     /// Handles one kernel event.
     pub fn event(&mut self, ev: &Ev) {
         let t = ev.time();
+        self.newest = self.newest.max(t);
         match (ev.rec.EventHeader.ProviderId.data1, ev.opcode()) {
             (kernel::THREAD, 36) => self.switch(t, ev.cpu(), ev.u32_at(0), ev.u32_at(4), ev.u8_at(12), ev.u8_at(14)),
             (kernel::THREAD, 50) => self.make_ready(t, ev.cpu(), ev.u32_at(0), ev.u8_at(6) & 1 != 0),
@@ -560,9 +564,9 @@ impl Sched {
         // Some graphics drivers do not sleep while the card catches up. They stay in the call that
         // hands over a frame and keep asking whether the card is done. That is no work of the game.
         let mut asking: FastMap<u32, Vec<(i64, i64)>> = FastMap::default();
+        done.sort_unstable();
         if g_mine.total() * 10 >= len * 9 {
             let tenth_ms = (0.1 / self.ms) as i64;
-            done.sort_unstable();
             let steady = g_mine.bridged(tenth_ms * 2);
             for (tid, a, b) in self.calls.iter().rev().take_while(|c| c.2 > lo).filter(|c| c.1 < hi && c.2 - c.1 > tenth_ms * 2) {
                 let near = done.get(done.partition_point(|d| *d < b - tenth_ms * 3)).is_some_and(|d| *d <= b + tenth_ms);
@@ -645,7 +649,7 @@ impl Sched {
         if let Some((presenter, th)) = presenter {
             let end = th.last_present.min(hi);
             let calls = asking.get(presenter).map_or(&[][..], |v| &v[..]);
-            out.trail = self.trail(lo, end, *presenter, &lanes, &waits, &faults, &g_mine, &g_other, &disk, calls, if detail { 12 } else { 6 });
+            out.trail = self.trail(lo, end, *presenter, &lanes, &waits, &faults, &g_mine, &done, &g_other, &disk, calls, if detail { 12 } else { 6 });
         }
 
         // ----- who and where -----
@@ -735,6 +739,7 @@ impl Sched {
         waits: &[Wait],
         faults: &[Fault],
         gpu: &Spans,
+        done: &[i64],
         gpu_other: &Spans,
         disk: &Spans,
         asking: &[(i64, i64)],
@@ -761,7 +766,7 @@ impl Sched {
             let list = dpcs.get(&cpu).map_or(&[][..], |v| &v[..]);
             // An interrupt that came in between ends first, and may have begun after the wake-up.
             let around = list[list.partition_point(|d| d.end < t)..].iter().take(200).find(|d| d.start <= t);
-            let Some(d) = around else { return if hi - t < tenth_ms * 20 { Source::Unknown } else { Source::Timer } };
+            let Some(d) = around else { return if self.newest - t < tenth_ms * 20 { Source::Unknown } else { Source::Timer } };
             match self.module_at(d.routine).map(|m| &*m.name) {
                 None | Some("ntoskrnl.exe" | "hal.dll" | "ntkrnlmp.exe") => Source::Timer,
                 Some(n) if is_graphics_driver(n) => Source::Graphics,
@@ -777,6 +782,7 @@ impl Sched {
             waits: &by_thread,
             faults: &stuck,
             gpu: &gpu.bridged(tenth_ms * 2),
+            done,
             gpu_other: &gpu_other.bridged(tenth_ms * 2),
             disk,
             asking,

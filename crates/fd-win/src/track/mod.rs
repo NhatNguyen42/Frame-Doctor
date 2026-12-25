@@ -52,6 +52,14 @@ struct Chain {
     runtime: Runtime,
 }
 
+/// A frame that will be looked at closely.
+struct Late {
+    from: i64,
+    to: i64,
+    /// For a slow frame: when it ended in seconds, its length, and the usual length.
+    spike: Option<(f64, f32, f32)>,
+}
+
 /// Everything collected for the game being recorded.
 struct Rec {
     pid: u32,
@@ -64,6 +72,8 @@ struct Rec {
     last: i64,
     pace: Pace,
     done: FastMap<i64, Present>,
+    /// Frames to be looked at closely as soon as everything about them is known.
+    late: VecDeque<Late>,
     spikes: Vec<Spike>,
     normal: Vec<Breakdown>,
     next_normal: i64,
@@ -158,6 +168,7 @@ impl Tracker {
             last: 0,
             pace: Pace::default(),
             done: FastMap::default(),
+            late: VecDeque::new(),
             spikes: Vec::new(),
             normal: Vec::new(),
             next_normal: 0,
@@ -440,22 +451,35 @@ impl Tracker {
             }
         }
         if let Some(normal) = found {
+            r.late.push_back(Late { from: prev, to: t, spike: Some((at, ms, normal)) });
+        } else if t >= r.next_normal && r.normal.len() < MAX_NORMAL {
+            let normal = r.pace.normal();
+            if normal > 0.0 && (ms - normal).abs() < normal * 0.2 {
+                r.late.push_back(Late { from: prev, to: t, spike: None });
+                r.next_normal = t + self.freq / 2;
+            }
+        }
+    }
+
+    /// Looks closely at frames that ended a moment ago. Interrupts are only logged when they are
+    /// over, so right at the end of a frame it is not yet known who ended its last wait.
+    fn look_back(&mut self, now: i64) {
+        let (Some(r), Some(s)) = (self.rec.as_mut(), self.sched.as_mut()) else { return };
+        while let Some(l) = r.late.pop_front_if(|l| now > l.to.saturating_add(self.freq / 400)) {
+            let Some((at, ms, normal)) = l.spike else {
+                r.normal.push(s.breakdown(l.from, l.to, &self.gpu, false));
+                continue;
+            };
             // When there are very many, the big ones are worth more than the small ones.
             let full = r.spikes.len() >= MAX_SPIKES;
             let smallest = if full { r.spikes.iter().enumerate().min_by(|a, b| a.1.ms.total_cmp(&b.1.ms)).map(|(i, s)| (i, s.ms)) } else { None };
             if smallest.is_none_or(|(_, m)| ms > m) {
-                let lo = prev.max(t - (KEEP_SECONDS * self.freq as f64) as i64);
-                let b = s.breakdown(lo, t, &self.gpu, true);
+                let lo = l.from.max(l.to - (KEEP_SECONDS * self.freq as f64) as i64);
+                let b = s.breakdown(lo, l.to, &self.gpu, true);
                 if let Some((i, _)) = smallest {
                     r.spikes.swap_remove(i);
                 }
                 r.spikes.push(Spike { t: at, ms, normal_ms: normal, b, ..Default::default() });
-            }
-        } else if t >= r.next_normal && r.normal.len() < MAX_NORMAL {
-            let normal = r.pace.normal();
-            if normal > 0.0 && (ms - normal).abs() < normal * 0.2 {
-                r.normal.push(s.breakdown(prev, t, &self.gpu, false));
-                r.next_normal = t + self.freq / 2;
             }
         }
     }
@@ -509,6 +533,7 @@ impl Tracker {
     /// needs a moment to close a trace, and that moment is not part of the game.
     pub fn finish(mut self, end: i64) -> Raw {
         self.collect();
+        self.look_back(i64::MAX);
         let (Some(mut r), Some(s)) = (self.rec.take(), self.sched.take()) else { return Raw::default() };
         for p in self.present.unfinished(r.pid) {
             r.done.entry(p.start).or_insert(p);
@@ -619,6 +644,7 @@ impl Sink for Tracker {
                 r.next_second = t0 + self.freq;
             }
         }
+        self.look_back(t);
         match ev.rec.EventHeader.ProviderId.data1 {
             0x802ec45a => self.graphics_kernel(ev),
             0xca11c036 => match ev.id() {
