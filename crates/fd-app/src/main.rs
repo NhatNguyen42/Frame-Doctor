@@ -24,6 +24,10 @@ fn main() {
     if args.first().is_some_and(|a| a == "--shot") {
         return shots::take(&args[1..]);
     }
+    #[cfg(debug_assertions)]
+    if args.first().is_some_and(|a| a == "--drive") {
+        return shots::drive(&args[1..]);
+    }
     // Windows only lets administrators measure frames. Ask once; without it the rest still works.
     let admin = util::is_elevated();
     if !admin && !args.iter().any(|a| a == "--as-is") && desk::start_as_admin("").is_ok() {

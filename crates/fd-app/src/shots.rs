@@ -14,6 +14,105 @@ use crate::engine::{Engine, Game, News, Now, Phase, State};
 use crate::jobs::{Done, Jobs};
 use crate::store::{self, Item, Look};
 
+/// The real thing without anybody at the keyboard: records a program that is already running and
+/// takes a picture of the report. `FrameDoctor --drive <pid> <seconds> <out.png> --data folder`
+struct Drive {
+    app: App,
+    pid: u32,
+    out: String,
+    step: u8,
+    began: std::time::Instant,
+}
+
+pub fn drive(args: &[String]) {
+    let get = |i: usize| args.get(i).cloned().unwrap_or_default();
+    let (pid, seconds, out) = (get(0).parse().unwrap_or(0), get(1).parse().unwrap_or(10), get(2));
+    let folder = value(args, "--data").map_or_else(|| std::env::temp_dir().join("fd-drive"), PathBuf::from);
+    let _ = eframe::run_native(
+        "Frame Doctor picture",
+        window([1180.0, 1400.0]),
+        Box::new(move |cc| {
+            let ctx = cc.egui_ctx.clone();
+            let (tx, news) = channel::<News>();
+            let wake = move || ctx.request_repaint();
+            let engine = Engine::start(tx.clone(), wake.clone());
+            let mut app = App::with(&cc.egui_ctx, folder.clone(), engine, Jobs::new(tx, wake, &folder), news, fd_win::util::is_elevated());
+            (app.set.length, app.set.sounds) = (seconds, false);
+            Ok(Box::new(Drive { app, pid, out, step: 0, began: std::time::Instant::now() }))
+        }),
+    );
+}
+
+impl eframe::App for Drive {
+    fn logic(&mut self, ctx: &egui::Context, f: &mut eframe::Frame) {
+        self.app.logic(ctx, f);
+        let s = self.app.engine.state.lock().unwrap().clone();
+        let at = self.began.elapsed().as_secs_f32();
+        match self.step {
+            0 if s.programs.iter().any(|g| g.pid == self.pid && g.fps > 1.0) => {
+                println!("{at:.1} s: seen with {:?}", s.programs.iter().map(|g| format!("{} {:.0} FPS, {}", g.name, g.fps, g.score)).collect::<Vec<_>>());
+                self.app.engine.ask(crate::engine::Ask::Choose(Some(self.pid)));
+                self.step = 1;
+            }
+            1 if s.game.as_ref().is_some_and(|g| g.pid == self.pid) => {
+                self.app.engine.ask(crate::engine::Ask::Toggle);
+                self.step = 2;
+            }
+            2 if s.phase == Phase::Recording => {
+                println!("{at:.1} s: recording");
+                self.step = 3;
+            }
+            3 if self.app.open.is_some() => {
+                let o = self.app.open.as_ref().unwrap();
+                println!("{at:.1} s: {} | {} frames, own processor use {:.2}%, {} events lost", o.rep.headline, o.rep.stats.frames, o.rec.own_cpu, o.rec.lost);
+                println!("names: {:?}", o.rec.names);
+                self.step = 4;
+            }
+            4 => {
+                self.step = 5;
+                picture(ctx, &self.out);
+            }
+            _ if at > 100.0 => {
+                println!("gave up in step {} with {:?}", self.step, s.problem);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            _ => {}
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, f: &mut eframe::Frame) {
+        self.app.ui(ui, f);
+        if self.step >= 4 {
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+/// Saves what the window shows and closes it.
+fn picture(ctx: &egui::Context, out: &str) {
+    let (out, c) = (out.to_string(), ctx.clone());
+    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |i: std::sync::Arc<egui::ColorImage>| {
+        if let Err(e) = store::save_png(std::path::Path::new(&out), &i) {
+            println!("{e}");
+        }
+        c.send_viewport_cmd(egui::ViewportCommand::Close);
+    })));
+}
+
+/// A window that nobody sees and that takes no focus.
+fn window(size: [f32; 2]) -> eframe::NativeOptions {
+    eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Frame Doctor picture")
+            .with_inner_size(size)
+            .with_position([-20_000.0, -20_000.0])
+            .with_active(false)
+            .with_taskbar(false)
+            .with_decorations(false),
+        ..Default::default()
+    }
+}
+
 struct Shot {
     app: App,
     out: String,
@@ -36,17 +135,7 @@ pub fn take(args: &[String]) {
     let out = args.get(1).cloned().unwrap_or("shot.png".into());
     let size = value(args, "--size").map(|s| numbers(&s)).unwrap_or(vec![1180.0, 800.0]);
     let args = args.to_vec();
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Frame Doctor picture")
-            .with_inner_size([size[0], size[1]])
-            .with_position([-20_000.0, -20_000.0])
-            .with_active(false)
-            .with_taskbar(false)
-            .with_decorations(false),
-        ..Default::default()
-    };
-    let _ = eframe::run_native("Frame Doctor picture", options, Box::new(move |cc| Ok(Box::new(Shot::new(&cc.egui_ctx, &args, &page, out)))));
+    let _ = eframe::run_native("Frame Doctor picture", window([size[0], size[1]]), Box::new(move |cc| Ok(Box::new(Shot::new(&cc.egui_ctx, &args, &page, out)))));
 }
 
 impl Shot {
@@ -188,14 +277,7 @@ impl eframe::App for Shot {
         self.frame += 1;
         if self.frame >= self.last && !self.asked {
             self.asked = true;
-            let out = self.out.clone();
-            let c = ctx.clone();
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |i: std::sync::Arc<egui::ColorImage>| {
-                if let Err(e) = store::save_png(std::path::Path::new(&out), &i) {
-                    eprintln!("{e}");
-                }
-                c.send_viewport_cmd(egui::ViewportCommand::Close);
-            })));
+            picture(&ctx, &self.out);
         }
         ctx.request_repaint();
     }

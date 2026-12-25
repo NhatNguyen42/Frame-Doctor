@@ -70,7 +70,6 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 "Test the connection while recording",
                 "Sends a tiny test packet to your router and to the internet (1.1.1.1) twice a second, to tell network lag apart from slow frames. Nothing else ever leaves your PC.",
             );
-            parts::switch(ui, &mut app.set.auto_undo, "Put everything back when the game closes", "Belongs to the game prep page.");
         });
 
         section(ui, "Files");

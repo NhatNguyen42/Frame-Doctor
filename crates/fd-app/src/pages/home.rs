@@ -239,7 +239,7 @@ fn recording(app: &mut App, ui: &mut Ui, s: &State) {
         if last.is_empty() { 0.0 } else { 1000.0 / (last.iter().sum::<f32>() / last.len() as f32) }
     };
     let gpu = n.second.as_ref().and_then(|s| s.gpus.iter().map(|g| g.load).max_by(|a, b| a.total_cmp(b)));
-    columns(ui, 4, 12.0, |ui, i| match i {
+    parts::tiles(ui, 4, |ui, i| match i {
         0 => parts::tile(ui, "Right now", &if fps > 0.0 { format!("{fps:.0}") } else { "–".into() }, "FPS", "over the last second", ""),
         1 => parts::tile(ui, "Slow frames so far", &n.slow.to_string(), "", &format!("out of {}", n.frames), ""),
         2 => parts::tile(ui, "Graphics card", &gpu.map_or("–".into(), |g| format!("{g:.0}")), "%", "busy", ""),

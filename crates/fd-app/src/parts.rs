@@ -328,6 +328,21 @@ pub fn columns(ui: &mut Ui, n: usize, gap: f32, mut add: impl FnMut(&mut Ui, usi
     });
 }
 
+/// Tiles in one row, or in two where the window is narrow.
+pub fn tiles(ui: &mut Ui, n: usize, mut add: impl FnMut(&mut Ui, usize)) {
+    let row = if ui.available_width() < 760.0 { n.div_ceil(2) } else { n };
+    for from in (0..n).step_by(row) {
+        if from > 0 {
+            ui.add_space(6.0);
+        }
+        columns(ui, row, 12.0, |ui, i| {
+            if from + i < n {
+                add(ui, from + i);
+            }
+        });
+    }
+}
+
 /// How full something is.
 pub fn meter(ui: &mut Ui, part: f32, color: Color32, height: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());

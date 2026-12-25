@@ -297,7 +297,7 @@ fn tiles(o: &Open, ui: &mut Ui) {
     let hz = fd_core::limits::screen_hz(&o.rec);
     let n = o.rep.stutters.len();
     let per_minute = n as f32 / (s.seconds / 60.0).max(0.1);
-    columns(ui, 4, 12.0, |ui, i| match i {
+    parts::tiles(ui, 4, |ui, i| match i {
         0 => {
             let under = b.map(|b| change(s.fps, b.fps)).filter(|x| !x.is_empty()).unwrap_or_else(|| if hz > 0.0 { format!("your screen shows up to {hz:.0}") } else { String::new() });
             parts::tile(ui, "Average", &format!("{:.0}", s.fps), "FPS", &under, "Pictures per second over the whole recording, without menus you left and loading breaks.");

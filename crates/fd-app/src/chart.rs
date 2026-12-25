@@ -316,6 +316,16 @@ pub fn plain(ui: &mut Ui, v: &mut View, list: &[Frame], top: f32, height: f32) {
     }
 }
 
+/// White where it can be read on this colour, otherwise nearly black.
+fn ink_on(c: Color32) -> Color32 {
+    let l = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.04 { v / 12.9 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    let y = 0.2126 * l(c.r()) + 0.7152 * l(c.g()) + 0.0722 * l(c.b());
+    if 1.05 / (y + 0.05) >= 3.0 { Color32::WHITE } else { Color32::from_rgb(11, 11, 11) }
+}
+
 fn swatch_row(ui: &mut Ui, look: (usize, &str, Color32)) {
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
@@ -350,8 +360,7 @@ pub fn pace_bar(ui: &mut Ui, shares: &[(Limit, f32)]) {
         let r = ui.interact(b.expand2(vec2(1.0, 0.0)), ui.scope_id().with(("pace", n)), Sense::hover());
         ui.painter().rect_filled(b, 4, if r.hovered() { color.gamma_multiply(0.85) } else { *color });
         let text = format!("{:.0}%", s / sum * 100.0);
-        // Near-black on the light colours, white on the others.
-        let ink = if *n == 3 || (*n == 5 && !t.dark) { Color32::from_rgb(11, 11, 11) } else { Color32::WHITE };
+        let ink = ink_on(*color);
         let g = ui.painter().layout_no_wrap(text.clone(), FontId::new(13.0, semi()), ink);
         if g.size().x + 16.0 < w {
             ui.painter().galley(pos2(b.left() + 9.0, b.center().y - g.size().y / 2.0), g, ink);
@@ -516,6 +525,13 @@ mod tests {
         assert_eq!(time_step(120.0, 8.0), 15.0);
         assert_eq!(time_step(7.0, 7.0), 1.0);
         assert_eq!(time_step(1.0, 10.0), 0.1);
+    }
+
+    #[test]
+    fn letters_can_be_read_on_every_colour() {
+        assert_eq!(ink_on(Color32::from_rgb(0x33, 0x8c, 0xed)), Color32::WHITE);
+        assert_eq!(ink_on(Color32::from_rgb(0xee, 0x7f, 0xac)), Color32::from_rgb(11, 11, 11));
+        assert_eq!(ink_on(Color32::from_rgb(0xd2, 0x8e, 0x05)), Color32::from_rgb(11, 11, 11));
     }
 
     #[test]
