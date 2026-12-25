@@ -274,8 +274,10 @@ pub fn explain(sp: &Spike, n: &Normal, r: &Recording) -> Vec<(Cause, f32)> {
             let driver = of(|r| matches!(r, ModuleRole::GraphicsDriver));
             let windows = of(|r| matches!(r, ModuleRole::Windows));
             let all: f32 = t.modules.iter().map(|m| more(m.ms, n.module(&m.name))).sum();
-            if driver > 0.0 && all > 0.0 {
-                asking = left * (driver + windows) / all;
+            // Such a loop spends most of its time inside Windows, so the few samples in the driver may
+            // be missing. Then it is enough that the game's own code does not show up.
+            if driver > 0.0 || all - windows <= all * 0.1 {
+                asking = if all > 0.0 { left * (driver + windows) / all } else { left };
                 left -= asking;
             }
         }
@@ -547,6 +549,15 @@ pub(crate) mod tests {
         assert!(top(&slow(80.5), &r).1 > 0.9);
         // With the card idle it is the driver's own work.
         assert_eq!(top(&slow(3.0), &r).0, Cause::DriverWork);
+        // The samples may all miss the driver. But if it is the game's code, then the game is at work.
+        let run = |modules: &[(&str, f32)]| {
+            let mut s = slow(80.5);
+            s.b.trail.modules = modules.iter().map(|m| share(m.0, m.1)).collect();
+            s
+        };
+        assert_eq!(top(&run(&[("ntdll.dll", 50.0), ("ntoskrnl.exe", 28.0)]), &r).0, Cause::GpuWork);
+        assert_eq!(top(&run(&[]), &r).0, Cause::GpuWork);
+        assert_eq!(top(&run(&[("game.exe", 60.0), ("ntdll.dll", 18.0)]), &r).0, Cause::GameWork);
     }
 
     #[test]

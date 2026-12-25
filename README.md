@@ -61,7 +61,7 @@ Rust with the MSVC tools, and the Windows SDK for the icon.
 | `crates/fd-core` | The diagnosis, without anything of Windows in it: what limits a game, what a stutter came from, the texts of the report and of the check-up |
 | `crates/fd-win` | Everything that talks to Windows: the measurement, sensors, system facts, game prep; and `fdcli`, the same from a command line |
 | `crates/fd-app` | The app with its window |
-| `crates/fd-lab` | A small test game that lags in 15 different ways on request |
+| `crates/fd-lab` | A small test game that lags in 17 different ways on request |
 
 `target\debug\fdcli lab` runs the test game through all its problems and checks that the diagnosis
 names each one. It needs administrator rights and the PC for itself for about four minutes.
