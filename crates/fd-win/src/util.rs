@@ -1,0 +1,118 @@
+//! Small helpers shared by the Windows code: wide strings, clock, errors, privileges.
+
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
+use std::sync::OnceLock;
+
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Security::*;
+use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+/// A NUL-terminated UTF-16 copy of `s`, ready to hand to a Windows call.
+pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
+    s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
+}
+
+/// Reads a NUL-terminated UTF-16 string out of a fixed buffer.
+pub fn from_wide(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
+/// Reads a NUL-terminated UTF-16 string from a raw pointer.
+///
+/// # Safety
+/// `p` must be null or point to a NUL-terminated UTF-16 string.
+pub unsafe fn from_wide_ptr(p: *const u16) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    let mut len = 0usize;
+    // SAFETY: the caller promises a terminated string.
+    unsafe {
+        while *p.add(len) != 0 {
+            len += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
+    }
+}
+
+/// Turns a Windows error code into a readable sentence.
+pub fn win_error(code: u32) -> String {
+    std::io::Error::from_raw_os_error(code as i32).to_string()
+}
+
+pub fn last_error() -> String {
+    // SAFETY: no arguments, always callable.
+    win_error(unsafe { GetLastError() })
+}
+
+/// Performance-counter ticks per second.
+pub fn qpc_freq() -> i64 {
+    static FREQ: OnceLock<i64> = OnceLock::new();
+    *FREQ.get_or_init(|| {
+        let mut f = 0i64;
+        // SAFETY: writes one i64.
+        unsafe { QueryPerformanceFrequency(&mut f) };
+        f.max(1)
+    })
+}
+
+/// The performance counter now.
+pub fn qpc_now() -> i64 {
+    let mut t = 0i64;
+    // SAFETY: writes one i64.
+    unsafe { QueryPerformanceCounter(&mut t) };
+    t
+}
+
+/// Is this process running with administrator rights?
+pub fn is_elevated() -> bool {
+    // SAFETY: plain token query on our own process; the handle is closed below.
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut info = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            &mut info as *mut _ as *mut _,
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        );
+        CloseHandle(token);
+        ok != 0 && info.TokenIsElevated != 0
+    }
+}
+
+/// Switches one privilege of our own process on or off. Returns whether it worked.
+pub fn set_privilege(name: &str, on: bool) -> bool {
+    // SAFETY: standard token adjustment on our own process.
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut tp = TOKEN_PRIVILEGES::default();
+        tp.PrivilegeCount = 1;
+        tp.Privileges[0].Attributes = if on { SE_PRIVILEGE_ENABLED } else { 0 };
+        let found = LookupPrivilegeValueW(std::ptr::null(), wide(name).as_ptr(), &mut tp.Privileges[0].Luid);
+        let mut ok = false;
+        if found != 0 {
+            AdjustTokenPrivileges(token, 0, &tp, 0, std::ptr::null_mut(), std::ptr::null_mut());
+            ok = GetLastError() == ERROR_SUCCESS;
+        }
+        CloseHandle(token);
+        ok
+    }
+}
+
+/// Windows build number, for example 26300.
+pub fn windows_build() -> u32 {
+    static BUILD: OnceLock<u32> = OnceLock::new();
+    *BUILD.get_or_init(|| crate::nt::os_version().2)
+}

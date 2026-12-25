@@ -1,0 +1,3 @@
+[build]
+# This PC is shared with other work, so leave a few cores free.
+jobs = 12
