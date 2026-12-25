@@ -55,7 +55,7 @@ fn main() {
     if has("--crash") {
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_secs(3));
-            panic!("crashing on request");
+            crash_if_asked("--crash");
         });
     }
     let options = eframe::NativeOptions {
@@ -71,6 +71,16 @@ fn main() {
     engine::finish();
     if let Err(e) = r {
         desk::tell(NAME, &format!("The window could not be opened. The graphics driver may be missing or out of date.\n\nWindows says: {e}"));
+    }
+}
+
+/// For trying out what the player gets to see when something goes wrong.
+#[cfg(debug_assertions)]
+pub fn crash_if_asked(how: &str) {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let start = START.get_or_init(std::time::Instant::now);
+    if std::env::args().any(|a| a == how) && (how == "--crash" || start.elapsed().as_secs() >= 3) {
+        panic!("crashing on request");
     }
 }
 

@@ -102,17 +102,26 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 /// What was done, and the way back.
 fn active(app: &mut App, ui: &mut Ui, changes: &fd_core::prep::Changes) {
     let t = t();
+    let trouble = app.prep.steps.iter().any(|s| !s.ok);
+    let title = match () {
+        _ if app.prep.busy => "Working on it",
+        _ if !changes.is_empty() => "Your PC is ready for the game",
+        _ if trouble => "Not everything worked",
+        _ => "Done",
+    };
     card(ui, |ui| {
         ui.horizontal(|ui| {
             if app.prep.busy {
                 ui.add(egui::Spinner::new().size(24.0).color(t.link));
+            } else if changes.is_empty() && trouble {
+                ui.label(icon(sign::WARNING, 24.0, t.warn));
             } else {
                 ui.label(icon(sign::DONE, 26.0, t.good));
             }
             ui.add_space(6.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(strong(if app.prep.busy { "Working on it" } else if changes.is_empty() { "Done" } else { "Your PC is ready for the game" }, 19.0));
+                ui.label(strong(title, 19.0));
                 if !changes.is_empty() {
                     let (day, time) = fd_win::util::local_time(changes.since);
                     ui.label(body(format!("{}, since {day}, {time}.", changes.summary())));

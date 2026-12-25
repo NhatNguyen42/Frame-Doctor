@@ -197,7 +197,7 @@ impl Shot {
         app.page = match page {
             "report" => Page::Report,
             "checkup" => Page::Checkup,
-            "prep" => Page::Prep,
+            "prep" | "stubborn" => Page::Prep,
             "history" | "compare" => Page::History,
             "settings" => Page::Settings,
             _ => Page::Home,
@@ -222,7 +222,7 @@ impl Shot {
             app.history.pick(&v);
             crate::pages::history::start_compare(&mut app);
         }
-        if page == "checkup" || page == "prep" {
+        if page == "checkup" || page == "prep" || page == "stubborn" {
             fake(page, &tx);
             wait = 14;
         }
@@ -285,7 +285,17 @@ fn fake(page: &str, tx: &Sender<News>) {
             let f = fd_win::facts::read(&s);
             Done::Checkup(Box::new((s, fd_core::checkup::judge(&f))))
         }
-        _ => Done::Programs(fd_win::prep::candidates(&[])),
+        _ => {
+            let all = fd_win::prep::candidates(&[]);
+            if page == "stubborn"
+                && let Some(r) = all.first()
+            {
+                // Only for the picture: nobody asked this program anything.
+                let text = format!("{} did not close", r.name());
+                let _ = tx.send(News::Job(Done::Step(crate::jobs::Step { ok: false, text, stubborn: Some(r.clone()) })));
+            }
+            Done::Programs(all)
+        }
     };
     let _ = tx.send(News::Job(d));
 }

@@ -8,7 +8,9 @@ For Windows 10 and 11, written in Rust. One program file, nothing to install.
 ## Find the lag
 
 1. Open `FrameDoctor.exe` and allow the administrator rights. Windows shares its frame
-   measurements only with administrators.
+   measurements only with administrators. The question says "unknown publisher", because the file
+   is not signed. On a PC that downloaded it, Windows may first show a blue warning: *More info*,
+   then *Run anyway*.
 2. Press **Start** and switch to your game. A sound tells you that the recording runs. In the game,
    `Ctrl+Shift+F10` starts and stops it as well.
 3. Play where it lags. Press `Ctrl+Shift+F11` the moment you feel it, and the report looks at that

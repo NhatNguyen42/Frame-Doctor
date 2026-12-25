@@ -459,6 +459,8 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        #[cfg(debug_assertions)]
+        crate::crash_if_asked("--crash-window");
         while let Ok(n) = self.news.try_recv() {
             self.heard(ctx, n);
         }
