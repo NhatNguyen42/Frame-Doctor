@@ -391,6 +391,9 @@ impl Breakdown {
 pub struct CardUse {
     pub len_ms: f32,
     pub game_ms: f32,
+    /// Frames of the game in this stretch, the ones at its ends in part.
+    #[serde(default)]
+    pub frames: f32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub others: Vec<Share>,
 }
@@ -398,6 +401,11 @@ pub struct CardUse {
 impl CardUse {
     pub fn others_ms(&self) -> f32 {
         self.others.iter().map(|o| o.ms).sum()
+    }
+
+    /// The card's own work for one picture of the game, without standing in line. None if unknown.
+    pub fn each_ms(&self) -> Option<f32> {
+        (self.frames >= 1.0).then(|| self.game_ms / self.frames)
     }
 
     /// Share of the stretch, 0 to 1.

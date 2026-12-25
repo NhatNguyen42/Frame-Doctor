@@ -82,15 +82,20 @@ pub fn busiest_card(list: &[Reading], pid: u32) -> Option<u64> {
     sums.into_iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|s| s.0)
 }
 
-/// Adds up the readings between `lo` and `hi`. With `whole`, readings that only touch that stretch
-/// count in full: Windows books work when it is finished, so it can show up a little later.
-pub fn card_use(list: &[Reading], lo: i64, hi: i64, whole: bool, card: u64, pid: u32, names: &HashMap<u32, String>) -> Option<CardUse> {
+/// Widens a stretch to the readings it touches. Windows books work when it is finished, so what
+/// belongs to a moment can show up a little later.
+pub fn widen(list: &[Reading], lo: i64, hi: i64) -> (i64, i64) {
+    let i = list.partition_point(|r| r.to <= lo);
+    list[i..].iter().take_while(|r| r.from < hi).fold((lo, hi), |w, r| (w.0.min(r.from), w.1.max(r.to)))
+}
+
+/// Adds up the readings between `lo` and `hi`.
+pub fn card_use(list: &[Reading], lo: i64, hi: i64, card: u64, pid: u32, names: &HashMap<u32, String>) -> Option<CardUse> {
     let ms = 1000.0 / qpc_freq() as f64;
     let mut out = CardUse::default();
     let from = list.partition_point(|r| r.to <= lo);
     for r in list[from..].iter().take_while(|r| r.from < hi) {
-        let (a, b) = if whole { (r.from, r.to) } else { (r.from.max(lo), r.to.min(hi)) };
-        let len = ((b - a) as f64 * ms) as f32;
+        let len = ((r.to.min(hi) - r.from.max(lo)) as f64 * ms) as f32;
         out.len_ms += len;
         for u in r.used.iter().filter(|u| u.1 == card) {
             let used = u.2 * len;
@@ -135,15 +140,16 @@ mod tests {
             })
             .collect();
         let names: HashMap<u32, String> = [(8, "a.exe".to_string()), (9, "a.exe".into())].into();
-        let u = card_use(&list, 0, s(1.0), false, 1, 7, &names).unwrap();
+        let u = card_use(&list, 0, s(1.0), 1, 7, &names).unwrap();
         assert!((u.len_ms - 1000.0).abs() < 0.1 && (u.game_ms - 500.0).abs() < 0.1, "{u:?}");
         // Two processes of one program are one program.
         assert_eq!(u.others.len(), 1);
         assert!((u.others[0].ms - 260.0).abs() < 0.1, "{u:?}");
         // A moment inside the fifth reading gets all of that reading.
-        let u = card_use(&list, s(0.85), s(0.95), true, 1, 7, &names).unwrap();
+        let (lo, hi) = widen(&list, s(0.85), s(0.95));
+        let u = card_use(&list, lo, hi, 1, 7, &names).unwrap();
         assert!((u.len_ms - 200.0).abs() < 0.1 && (u.others[0].ms - 100.0).abs() < 0.1, "{u:?}");
-        assert_eq!(card_use(&list, s(5.0), s(6.0), true, 1, 7, &names), None);
+        assert_eq!(card_use(&list, s(5.0), s(6.0), 1, 7, &names), None);
         assert_eq!(busiest_card(&list, 8), Some(2));
     }
 

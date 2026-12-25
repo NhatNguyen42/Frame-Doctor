@@ -217,9 +217,9 @@ mod tests {
             card(b);
             b.gpu_other_ms = 900.0;
         };
-        let d = run(60.0, card, both, |s| s.card = Some(CardUse { len_ms: 1000.0, game_ms: 960.0, others: vec![Share { name: "dwm.exe".into(), ms: 30.0 }] }));
+        let d = run(60.0, card, both, |s| s.card = Some(CardUse { len_ms: 1000.0, game_ms: 960.0, others: vec![Share { name: "dwm.exe".into(), ms: 30.0 }], ..Default::default() }));
         assert_eq!(d[0].why, Why::HeavierPicture);
-        let d = run(60.0, card, both, |s| s.card = Some(CardUse { len_ms: 1000.0, game_ms: 600.0, others: vec![Share { name: "chrome.exe".into(), ms: 380.0 }] }));
+        let d = run(60.0, card, both, |s| s.card = Some(CardUse { len_ms: 1000.0, game_ms: 600.0, others: vec![Share { name: "chrome.exe".into(), ms: 380.0 }], ..Default::default() }));
         assert_eq!(d[0].why, Why::GpuProgram("chrome.exe".into()));
     }
 

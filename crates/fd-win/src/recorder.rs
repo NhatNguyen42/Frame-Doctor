@@ -12,7 +12,7 @@ use fd_core::stats::median;
 use windows_sys::Win32::Foundation::FILETIME;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
-use crate::cardmeter::{CardMeter, Reading, busiest_card, card_use};
+use crate::cardmeter::{CardMeter, Reading, busiest_card, card_use, widen};
 use crate::etw::providers;
 use crate::etw::session::{Trace, stop_by_name};
 use crate::sensors::{Sensors, foreground};
@@ -204,13 +204,26 @@ impl Recorder {
     }
 }
 
+/// How many frames fall into a stretch of time, the ones at its ends in part.
+fn frames_between(frames: &[Frame], lo: f64, hi: f64) -> f32 {
+    let from = frames.partition_point(|f| f.t <= lo);
+    let start = |f: &Frame| f.t - (f.ms as f64 / 1000.0).max(1e-6);
+    frames[from..].iter().take_while(|f| start(f) < hi).map(|f| ((f.t.min(hi) - start(f).max(lo)) / (f.t - start(f))) as f32).sum()
+}
+
 fn join(pid: u32, raw: Raw, sensed: Sensed, system: &SystemInfo) -> Recording {
     let freq = qpc_freq() as f64;
     let sec = |t: i64| (t - raw.t0) as f64 / freq;
     let seconds = sec(raw.end).max(0.0);
     let mut r = Recording { format: FORMAT, app: env!("CARGO_PKG_VERSION").into(), seconds, system: system.clone(), ..Default::default() };
 
-    let used = |lo: i64, hi: i64, whole: bool| card_use(&sensed.used, lo, hi, whole, sensed.card_key?, pid, &sensed.names);
+    r.frames = raw.frames;
+    let frames = &r.frames;
+    let used = |lo: i64, hi: i64| {
+        let mut u = card_use(&sensed.used, lo, hi, sensed.card_key?, pid, &sensed.names)?;
+        u.frames = frames_between(frames, sec(lo), sec(hi));
+        Some(u)
+    };
 
     // Each second of the trace gets the reading taken at its end.
     let mut spill = raw.spill.iter().peekable();
@@ -224,13 +237,12 @@ fn join(pid: u32, raw: Raw, sensed: Sensed, system: &SystemInfo) -> Recording {
             spilled = spill.next().unwrap().1;
         }
         s.vram_spill_mb = spilled;
-        s.card = used(hi - qpc_freq(), hi, false);
+        s.card = used(hi - qpc_freq(), hi);
         s.t = t;
         s.b = b;
         r.timeline.push(s);
     }
 
-    r.frames = raw.frames;
     r.spikes = raw.spikes;
     r.normal = raw.normal;
     r.total = raw.total;
@@ -238,7 +250,8 @@ fn join(pid: u32, raw: Raw, sensed: Sensed, system: &SystemInfo) -> Recording {
     for s in &mut r.spikes {
         let from = s.t - s.ms as f64 / 1000.0;
         let tick = |t: f64| raw.t0 + (t * freq) as i64;
-        s.card = used(tick(from), tick(s.t + 0.05), true);
+        let (lo, hi) = widen(&sensed.used, tick(from), tick(s.t + 0.05));
+        s.card = used(lo, hi);
         s.focus_change = focus.iter().any(|f| f.0 > from - 0.4 && f.0 < s.t + 0.6);
         let i = r.frames.partition_point(|f| f.t < s.t - 1e-7);
         let mode = |i: Option<usize>| i.and_then(|i| r.frames.get(i)).map_or(PresentMode::Unknown, |f| f.mode);
@@ -351,6 +364,16 @@ fn network(udp: &[f64], bytes_in: u64, bytes_out: u64, seconds: f64) -> NetInfo 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_frames_in_a_stretch() {
+        let frames: Vec<Frame> = (1..=100).map(|i| Frame { t: i as f64 * 0.01, ms: 10.0, ..Default::default() }).collect();
+        assert!((frames_between(&frames, 0.2, 0.4) - 20.0).abs() < 0.01);
+        assert!((frames_between(&frames, 0.205, 0.41) - 20.5).abs() < 0.01);
+        assert!((frames_between(&frames, 0.301, 0.304) - 0.3).abs() < 0.01);
+        assert_eq!(frames_between(&frames, 2.0, 3.0), 0.0);
+        assert_eq!(frames_between(&[], 0.0, 1.0), 0.0);
+    }
 
     #[test]
     fn network_gaps() {

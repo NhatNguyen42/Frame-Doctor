@@ -158,17 +158,30 @@ pub fn vram_full(s: &Second, card: Option<usize>, total_mb: f32) -> bool {
     s.vram_spill_mb > 100.0 || (total_mb > 0.0 && used > total_mb * 0.97)
 }
 
-/// The program that took more of the graphics card around a slow frame than it usually does, and how
-/// much more, in milliseconds. Windows accounts for work when it is finished, about ten times a
-/// second, so small amounts mean nothing.
-fn card_guest(sp: &Spike, r: &Recording) -> Option<(String, f32)> {
+/// The program that kept the graphics card from the game in a slow frame, and for how long, in
+/// milliseconds. Windows accounts for work when it is finished, about ten times a second, so small
+/// amounts mean nothing. `extra` is how much longer than usual the frame spent on the card.
+fn card_guest(sp: &Spike, extra: f32, r: &Recording) -> Option<(String, f32)> {
     let c = sp.card.as_ref()?;
     let usual = |name: &str| median(&r.timeline.iter().filter_map(|s| s.card.as_ref()).map(|c| c.share_of(name)).collect::<Vec<_>>());
-    c.others
-        .iter()
-        .map(|o| (o.name.clone(), o.ms - usual(&o.name) * c.len_ms))
-        .filter(|o| o.1 > 4.0)
-        .max_by(|a, b| a.1.total_cmp(&b.1))
+    let more = c.others.iter().map(|o| (o.name.clone(), o.ms - usual(&o.name) * c.len_ms)).max_by(|a, b| a.1.total_cmp(&b.1));
+    if let Some(m) = more.filter(|m| m.1 > 4.0 && m.1 >= extra * 0.4) {
+        return Some(m);
+    }
+    // A program that uses the card all the time takes its turns between the game's pictures, and
+    // now and then one turn more. The game's own work tells: it stayed as it always is.
+    let top = c.others.iter().max_by(|a, b| a.ms.total_cmp(&b.ms))?;
+    let own = own_extra(sp, r)?;
+    (c.share_of(&top.name) >= 0.1 && top.ms >= extra * 0.5 && own < extra * 0.3).then(|| (top.name.clone(), extra - own))
+}
+
+/// How much more than usual the card worked for the game itself around a slow frame. None where
+/// Windows does not tell.
+fn own_extra(sp: &Spike, r: &Recording) -> Option<f32> {
+    let c = sp.card.as_ref()?;
+    let near = |s: &&Second| (s.t - sp.t).abs() < 10.0;
+    let each: Vec<f32> = r.timeline.iter().filter(near).filter_map(|s| s.card.as_ref()?.each_ms()).collect();
+    (c.frames > 0.0 && !each.is_empty()).then(|| (c.game_ms - median(&each) * c.frames).max(0.0))
 }
 
 /// Did one picture around a gap on the screen keep the card clearly longer than its neighbours did?
@@ -277,8 +290,7 @@ pub fn explain(sp: &Spike, n: &Normal, r: &Recording) -> Vec<(Cause, f32)> {
     // ----- the graphics card -----
     let mut gpu = more(t.gpu_ms, nt.gpu_ms) + asking;
     if gpu > 0.0
-        && let Some((name, ms)) = card_guest(sp, r)
-        && ms >= gpu * 0.4
+        && let Some((name, ms)) = card_guest(sp, gpu, r)
     {
         let part = ms.min(gpu);
         put(&mut c, Cause::GpuProgram(name), part);
@@ -533,7 +545,7 @@ pub(crate) mod tests {
         let mut r = rec();
         let used = |guest: f32, len: f32| {
             let others = vec![Share { name: "dwm.exe".into(), ms: len * 0.03 }, Share { name: "obs64.exe".into(), ms: guest }];
-            Some(CardUse { len_ms: len, game_ms: len * 0.5, others })
+            Some(CardUse { len_ms: len, game_ms: len * 0.5, others, ..Default::default() })
         };
         r.timeline = (1..=9).map(|t| Second { t: t as f64, card: used(20.0, 1000.0), ..Default::default() }).collect();
         let slow = |guest: f32| {
@@ -548,6 +560,28 @@ pub(crate) mod tests {
         assert_eq!(top(&slow(50.0), &r).0, Cause::GpuProgram("obs64.exe".into()));
         // Its usual amount explains nothing.
         assert_eq!(top(&slow(5.0), &r).0, Cause::GpuWork);
+    }
+
+    #[test]
+    fn a_guest_that_is_always_there() {
+        // Measured: the game needs 1.6 ms for a picture, and waits for one or two turns of the guest.
+        let used = |len: f32, frames: f32, game: f32, guest: f32| Some(CardUse { len_ms: len, game_ms: game, frames, others: vec![Share { name: "guest.exe".into(), ms: guest }] });
+        let mut r = rec();
+        r.timeline = (1..=9).map(|t| Second { t: t as f64, card: used(1000.0, 128.0, 200.0, 730.0), ..Default::default() }).collect();
+        let slow = |ms: f32, card: Option<CardUse>| {
+            let mut s = spike(ms, |b| {
+                b.gpu_ms = ms;
+                b.trail.pause_ms = 0.0;
+                b.trail.gpu_ms = ms;
+            });
+            s.card = card;
+            s
+        };
+        let (cause, share) = top(&slow(22.4, used(203.0, 26.0, 41.0, 144.0)), &r);
+        assert_eq!(cause, Cause::GpuProgram("guest.exe".into()));
+        assert!(share > 0.9);
+        // Here the picture itself was heavy, whoever else is there.
+        assert_eq!(top(&slow(90.0, used(300.0, 26.0, 121.0, 160.0)), &r).0, Cause::GpuWork);
     }
 
     #[test]

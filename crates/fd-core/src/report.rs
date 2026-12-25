@@ -1445,7 +1445,7 @@ mod tests {
         let mut r = base(60.0, 144.0, card);
         for s in &mut r.timeline {
             let others = vec![Share { name: "dwm.exe".into(), ms: 40.0 }, Share { name: "obs64.exe".into(), ms: 400.0 }];
-            s.card = Some(CardUse { len_ms: 1000.0, game_ms: 550.0, others });
+            s.card = Some(CardUse { len_ms: 1000.0, game_ms: 550.0, others, ..Default::default() });
         }
         let d = diagnose(&r);
         let f = d.findings.iter().find(|f| f.id == "gpu-shared").expect("the guest is named");

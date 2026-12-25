@@ -50,7 +50,7 @@ const SCENES: &[Scene] = &[
         game: "gpu",
         // Beside the game: a window that is covered gets no new pictures from Windows.
         guest: Some(("fd-guest.exe", "gpu --at 1330")),
-        expect: &["gpu-shared"],
+        expect: &["gpu-shared", "stutter-gpu-program"],
         title: "fd-guest",
     },
 ];
